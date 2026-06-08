@@ -30,6 +30,7 @@
 #include <rdr/OutStream.h>
 #include <rfb/Exception.h>
 #include <rfb/PixelFormat.h>
+#include <rfb/PixelFormatSIMD.h>
 
 #ifdef _WIN32
 #define strcasecmp _stricmp
@@ -247,7 +248,18 @@ void PixelFormat::bufferFromRGB(uint8_t *dst, const uint8_t* src,
                                 int w, int stride, int h) const
 {
   if (is888()) {
-    // Optimised common case
+    // SIMD fast path: runtime-detected SSSE3 (implies SSE4.1 on all relevant
+    // CPUs).  Handles the channel-reorder + RGB24-to-32bpp expansion.
+    static const bool have_sse41 = __builtin_cpu_supports("sse4.1");
+    if (have_sse41) {
+      int rByte = bigEndian ? (24 - redShift)/8   : redShift/8;
+      int gByte = bigEndian ? (24 - greenShift)/8 : greenShift/8;
+      int bByte = bigEndian ? (24 - blueShift)/8  : blueShift/8;
+      ssse3_bufferFromRGB(dst, src, w, stride, h, rByte, gByte, bByte);
+      return;
+    }
+
+    // Optimised common case (scalar fallback)
     uint8_t *r, *g, *b, *x;
 
     if (bigEndian) {
@@ -314,7 +326,16 @@ void PixelFormat::rgbFromBuffer(uint8_t* dst, const uint8_t* src,
                                 int w, int stride, int h) const
 {
   if (is888()) {
-    // Optimised common case
+    static const bool have_sse41 = __builtin_cpu_supports("sse4.1");
+    if (have_sse41) {
+      int rByte = bigEndian ? (24 - redShift)/8   : redShift/8;
+      int gByte = bigEndian ? (24 - greenShift)/8 : greenShift/8;
+      int bByte = bigEndian ? (24 - blueShift)/8  : blueShift/8;
+      ssse3_rgbFromBuffer(dst, src, w, stride, h, rByte, gByte, bByte);
+      return;
+    }
+
+    // Optimised common case (scalar fallback)
     const uint8_t *r, *g, *b;
 
     if (bigEndian) {
@@ -420,6 +441,19 @@ void PixelFormat::bufferFromBuffer(uint8_t* dst, const PixelFormat &srcPF,
       d[srcPF.greenShift/8] = s[1];
       d[srcPF.blueShift/8] = s[2];
       d[(48 - srcPF.redShift - srcPF.greenShift - srcPF.blueShift)/8] = s[3];
+    }
+
+    static const bool have_avx2  = __builtin_cpu_supports("avx2");
+    static const bool have_sse41 = __builtin_cpu_supports("sse4.1");
+    if (have_avx2 || have_sse41) {
+      uint8_t shuf[4];
+      for (int i = 0; i < 4; i++)
+        shuf[(int)(d[i] - dst)] = (uint8_t)i;
+      if (have_avx2)
+        avx2_bufferFromBuffer888(dst, src, w, h, dstStride, srcStride, shuf);
+      else
+        ssse3_bufferFromBuffer888(dst, src, w, h, dstStride, srcStride, shuf);
+      return;
     }
 
     dstPad = (dstStride - w) * 4;
