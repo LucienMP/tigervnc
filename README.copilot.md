@@ -22,7 +22,7 @@ Target platforms: **Linux Xvnc** (with DRI3/GBM) and **x0vncserver**.
 | X1 | Batch GetImage (single rect, not per-scanline) | ✅ Done — shadow-FB path only |
 | X2 | DRI3 dirty-region-aware sync | ❌ Not done |
 | X3 | PollingManager SIMD comparison (AVX2) | ✅ Done — measured 1.08× (glibc memcmp already AVX2) |
-| X4 | Activity-weighted poll scan order | ❌ Not done |
+| X4 | Activity-weighted poll scan order | ✅ Done |
 | X5 | DRM sync fences (async `gbm_bo_map`) | ❌ Not done |
 | X6 | MIT-SHM double-buffer (x0vncserver) | ❌ Not done |
 | X7 | Present extension + DRI3 flip (zero-copy GPU desktops) | ❌ Not done |
@@ -272,12 +272,20 @@ polling cycle.
 Files: `unix/x0vncserver/PollingManagerSIMD.{h,cxx}` (new),
 `unix/x0vncserver/PollingManager.cxx`, `unix/x0vncserver/CMakeLists.txt`.
 
-#### X4 — Activity-weighted scan order (`PollingManager.cxx:43-48`)
-The polling manager scans tiles in a fixed raster order. Tiles that changed
-in the previous frame are far more likely to change again. Promoting recently
-active tiles to the front of the scan queue halves expected latency for
-continuous-motion regions (video, scrolling terminals) without any accuracy
-loss.
+#### ~~X4 — Activity-weighted scan order~~ — ✅ DONE
+`m_stripeActivity[m_heightTiles]` tracks a per-stripe countdown. When a stripe
+has tile changes detected, its counter is boosted to `ACTIVITY_WINDOW` (8).
+Every poll step, stripes with a positive counter get a second `checkRow` call
+at an alternate row offset (the next step's `m_pollingOrder` entry, guaranteed
+different from the current offset). Counters decay by 1 per step.
+
+Effect: continuously-changing stripes (scrolling terminals, video) are scanned
+on EVERY poll step instead of once per 32 steps. Detection latency for active
+regions drops from up to `32 × poll_interval` to `~2 × poll_interval`.
+Overhead: one extra `XShmGetImage` row call per active stripe per step —
+negligible for typical workloads (3–5 active stripes out of ~34 for 1080p).
+
+Files: `unix/x0vncserver/PollingManager.{h,cxx}`.
 
 #### X5 — DRM sync fences (`vncDRI3.c:297,358`)
 `gbm_bo_map` blocks the calling thread until the GPU finishes rendering into

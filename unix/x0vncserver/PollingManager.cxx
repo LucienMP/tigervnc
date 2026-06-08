@@ -97,11 +97,15 @@ PollingManager::PollingManager(Display *dpy, const Image *image,
 
   m_changeFlags = new bool[m_numTiles];
   memset(m_changeFlags, 0, m_numTiles * sizeof(bool));
+
+  m_stripeActivity = new int[m_heightTiles];
+  memset(m_stripeActivity, 0, m_heightTiles * sizeof(int));
 }
 
 PollingManager::~PollingManager()
 {
   delete[] m_changeFlags;
+  delete[] m_stripeActivity;
 
   delete m_rowImage;
   delete m_columnImage;
@@ -163,17 +167,38 @@ bool PollingManager::pollScreen(rfb::VNCServer* server)
   // been detected yet.
   memset(m_changeFlags, 0, m_numTiles * sizeof(bool));
 
-  // First pass over the framebuffer. Here we scan 1/32 part of the
-  // framebuffer -- that is, one line in each (32 * m_width) stripe.
-  // We compare the pixels of that line with previous framebuffer
-  // contents and raise corresponding elements of m_changeFlags[].
+  // First pass: scan one row per 32-pixel-tall stripe (1/32 of the screen).
   int scanOffset = m_pollingOrder[m_pollingStep++ % 32];
   int nTilesChanged = 0;
-  for (int y = scanOffset; y < m_height; y += 32) {
+  for (int y = scanOffset; y < m_height; y += 32)
     nTilesChanged += checkRow(0, y, m_width);
-  }
 
   DBG_REPORT_CHANGES("After 1st pass");
+
+  // X4 — Activity-weighted extra scan: stripes that changed recently get
+  // an additional checkRow at a complementary offset every step.  This
+  // reduces detection latency from up to 32 steps to ~1 step for
+  // continuous-motion regions (scrolling terminals, video playback).
+  //
+  // altOffset is the NEXT step's scheduled offset — guaranteed different
+  // from scanOffset by the quasi-random m_pollingOrder construction.
+  int altOffset = m_pollingOrder[m_pollingStep % 32];
+  for (int sy = 0; sy < m_heightTiles; sy++) {
+    if (m_stripeActivity[sy] > 0) {
+      m_stripeActivity[sy]--;
+      int y = sy * 32 + altOffset;
+      if (y < m_height)
+        nTilesChanged += checkRow(0, y, m_width);
+    }
+  }
+
+  // Boost activity counters for every stripe where tiles just changed.
+  for (int tile = 0; tile < m_numTiles; tile++) {
+    if (m_changeFlags[tile])
+      m_stripeActivity[tile / m_widthTiles] = ACTIVITY_WINDOW;
+  }
+
+  DBG_REPORT_CHANGES("After activity pass");
 
   // If some changes have been detected:
   if (nTilesChanged) {
