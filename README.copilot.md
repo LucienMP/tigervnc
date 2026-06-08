@@ -13,7 +13,7 @@ Target platforms: **Linux Xvnc** (with DRI3/GBM) and **x0vncserver**.
 | Phase | Component | Status |
 |---|---|---|
 | 1 | zlib-ng auto-detect | ✅ Done |
-| 2 | Multi-threaded encoding + `EncodeThreads` param | ✅ Done — see known bug below |
+| 2 | Multi-threaded encoding + `EncodeThreads` param | ✅ Done — parallel path fixed (2026-06-08) |
 | 5 | SIMD pixel conversion (SSSE3 + AVX2) | ✅ Done & measured |
 | 5b | `JpegGpuBackend` + nvJPEG + VA-API backends (scaffold) | ✅ Built — not wired |
 | 5b | Wire GPU JPEG into `EncodeManager` hot path | ❌ Not done |
@@ -43,7 +43,7 @@ Files: `CMakeLists.txt`, `config.h.in`.
 
 ---
 
-### Phase 2 — Multi-threaded server encoding — ✅ DONE (known bug: use `-EncodeThreads=1`)
+### Phase 2 — Multi-threaded server encoding — ✅ DONE & FIXED (2026-06-08)
 Parallelizes frame-buffer-update encoding across CPU cores, no protocol change.
 
 - Redirectable output stream on `Encoder` base (`setOutStream` / `getOutStream`).
@@ -53,16 +53,67 @@ Parallelizes frame-buffer-update encoding across CPU cores, no protocol change.
 - Validated byte-identical serial vs. 4-thread output; 60× stress run clean.
 - Measured **1.67× (2 threads) / 2.33× (4 threads)** on an 8-core machine.
 
-**⚠️ Known bug (2026-06-08)**: The parallel encoding path (`EncodeThreads > 1`)
-corrupts the VNC byte stream in a way that causes the 1.16.2 viewer to report
-`CMsgReader: Rect too big`. Serial mode (`EncodeThreads=1`) produces correct
-output. Root cause not yet isolated — likely in how worker-encoded buffers are
-merged back into the connection stream. **Workaround: always pass `-EncodeThreads=1`**
-in production until a matching viewer (also built from 1.16.80) is available.
+#### Parallel stream corruption — root cause and fix (2026-06-08)
 
-The symptom: client sees garbage rect coordinates (e.g. `32856x23133 at 32856,23133`)
-after the first framebuffer update. The same 4-byte pattern appears in both position
-and size fields, consistent with a 4-byte desync in the output stream.
+The parallel path triggered `CMsgReader: Rect too big: 32856x23133` on the
+first framebuffer update with the 1.16.2 viewer. Two separate bugs were found
+and fixed:
+
+**Bug 1 — `TightEncoder::writeSolidRect` stream escape** (`TightEncoder.cxx:117`)
+
+Every encoder method calls the virtual `getOutStream()` which returns either the
+per-worker private buffer or, when no redirect is active, the connection stream.
+`TightEncoder::writeSolidRect` was the sole exception: it called
+`conn->getOutStream()` directly, bypassing the redirect entirely.
+
+When a worker thread encoded a solid-colour rectangle (`palette.size() == 1`),
+the call chain was:
+```
+encoder->writeRect(ppb, palette)          // TightEncoder::writeRect
+  → Encoder::writeSolidRect(pb, palette)  // protected helper (not virtual)
+    → writeSolidRect(w, h, pf, colour)    // virtual — dispatches to TightEncoder
+      → conn->getOutStream()              // ← BUG: bypasses per-worker buffer
+      → writes tightFill byte + colour    // goes to shared connection stream NOW
+```
+
+The `commitSubRect` call that followed then wrote the rect's startRect header +
+an empty worker buffer + endRect to the connection stream. The viewer saw the
+leaked payload bytes (a `tightFill` type byte + 4-byte colour) at a position
+where it expected a rectangle header, and interpreted them as x/y/w/h fields —
+producing the garbage `32856x23133` coordinates.
+
+**Fix:** Change the one call site from `conn->getOutStream()` to `getOutStream()`
+in `TightEncoder::writeSolidRect`. Every other encoder already uses `getOutStream()`.
+
+**Bug 2 — stateful zlib streams cannot be split across workers** (`EncodeManager.cxx`)
+
+Tight maintains 4 persistent `ZlibOutStream` members (streams 0–3); ZRLE
+maintains one. The VNC protocol requires a single **continuous** zlib stream per
+encoder stream ID across the entire session — the viewer's decompressor state
+must mirror the server's exactly.
+
+Each `WorkerContext` has its own private encoder instances with independent zlib
+compressor states. When the main thread work-steals rects alongside worker
+threads, different rects for the same Tight stream ID are compressed by different
+independent zlib contexts. `commitSubRect` stitches the outputs back in order,
+but the viewer's decompressor sees deflate data from context A, then context B,
+then context A again — not a valid continuation of any single stream.
+
+This is a **protocol-level constraint**: Tight and ZRLE cannot be parallelized at
+the rectangle level without per-rect decompressor reset support (not in the spec).
+
+**Fix:** Before dispatching to `writeRectsParallel`, scan `activeEncoders` for
+any slot mapped to `encoderTight` or `encoderZRLE`. If found, fall back to serial
+encoding for this update. Parallel encoding remains active for JPEG and
+TightJPEG connections (which produce independent JPEG blobs with no inter-rect
+zlib state) and for Raw/RRE/Hextile (stateless).
+
+**Practical effect:** With default `vncviewer` settings (Tight + zlib), the server
+runs in serial mode regardless of `EncodeThreads`. Parallel encoding fires when
+the viewer negotiates JPEG encoding (`-PreferredEncoding JPEG` or quality settings
+that select JPEG), which is the high-bandwidth, high-motion use case where
+parallelism is most valuable. True parallel Tight would require a protocol
+extension for per-rect decompressor reset.
 
 Files: `common/rfb/Encoder.{h,cxx}`, all `*Encoder.cxx`,
 `common/rfb/EncodeManager.{h,cxx}`.
@@ -230,17 +281,6 @@ VNC encoder without an intermediate blit.
 
 ---
 
-### Phase 2 (bug) — Track down EncodeThreads parallel stream corruption
-The parallel encoding path produces a stream that 1.16.2 viewers reject with
-`Rect too big`. Serial mode works correctly. Suspected cause: a subtle
-off-by-N byte desync introduced when pre-encoded worker buffers are stitched
-into the connection stream in `commitSubRect`. Investigation approach:
-- Run both server and viewer at 1.16.80 (needs vncviewer built from source —
-  blocked on FLTK 1.3.x requirement vs Fedora 44's FLTK 1.4.5).
-- Or add per-rect byte-count assertions in `commitSubRect` comparing
-  expected vs actual stream position.
-- Or capture wire traffic with `tcpdump` and diff serial vs parallel pcaps.
-
 ---
 
 ### Phase 5b (completion) — Wire GPU JPEG into EncodeManager
@@ -326,12 +366,11 @@ Files: `unix/xserver/hw/vnc/vncHooks.c`,
 6. **X5 — DRM sync fences** (`vncDRI3.c:297,358`) — overlap encode with GPU readback via async `gbm_bo_map`
 7. **X6 — MIT-SHM double-buffer** (`Image.cxx:261`) — overlap capture and encode in x0vncserver
 8. **X7 — Present + DRI3 flip** (`vncPresent.c:86`) — true zero-copy for GL/Vulkan apps; currently reports `PresentCapabilityNone`
-9. **Phase 2 bug** — investigate parallel stream corruption; fix or gate on viewer version
-10. **Phase 3 (AV1 encoder, VA-API path first)** — RX 7600 is ready; start
+9. **Phase 3 (AV1 encoder, VA-API path first)** — RX 7600 is ready; start
     with `VaapiAv1EncoderContext` using libva directly
-11. **Phase 5b wiring** — needs NVIDIA or Intel Gen9+ for JPEG; block on
+10. **Phase 5b wiring** — needs NVIDIA or Intel Gen9+ for JPEG; block on
     GPU availability
-12. **Phase 4 (GPU readback)** — last; pairs with Phase 3 for zero-copy
+11. **Phase 4 (GPU readback)** — last; pairs with Phase 3 for zero-copy
 
 ---
 
@@ -358,18 +397,19 @@ Files: `unix/xserver/hw/vnc/vncHooks.c`,
 
 ### Scripts (run locally, connect to remote)
 - `goRunServer.sh` — SSHes to 192.168.2.196, kills old sessions, starts:
-  - Custom Xvnc :5 on **port 5906** (`-EncodeThreads 1`, `-geometry 1680x1050`)
-  - Custom x0vncserver on **port 5905** (`-EncodeThreads=1`)
+  - Custom Xvnc :5 on **port 5906** (`-geometry 1680x1050`)
+  - Custom x0vncserver on **port 5905**
   - openbox + xterm on display :5
 - `goRunViewer.sh [PORT]` — connects system vncviewer to port (default 5905)
   - `5905` = custom x0vncserver (SIMD rfb lib, PollingManager code path)
   - `5906` = custom Xvnc direct (vncHooks.c, DRI3 code path)
 
-### Known viewer compatibility issue
+### Viewer compatibility
 Server is **1.16.80** (dev build); system vncviewer is **1.16.2** (release).
-The parallel encoding path in 1.16.80 corrupts the stream for 1.16.2 viewers.
-**Workaround: `-EncodeThreads=1`** is set in both server scripts.
-Building a matching viewer requires FLTK 1.3.x (Fedora 44 ships 1.4.5).
+The parallel encoding bug that caused `Rect too big` errors with the 1.16.2
+viewer has been fixed (see Phase 2 section). No `EncodeThreads` workaround
+is needed. Building a matching 1.16.80 viewer requires FLTK 1.3.x (Fedora 44
+ships 1.4.5) — not currently pursued.
 
 ### Geometry
 Xvnc starts at **1680×1050** (physical monitor resolution on .196). Starting
