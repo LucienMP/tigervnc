@@ -114,7 +114,7 @@ void TightEncoder::writeSolidRect(int width, int /*height*/,
 
   assert(width <= TIGHT_MAX_WIDTH);
 
-  os = conn->getOutStream();
+  os = getOutStream();
 
   os->writeU8(tightFill << 4);
   writePixels(colour, pf, 1, os);

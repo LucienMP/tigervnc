@@ -936,10 +936,21 @@ void EncodeManager::writeRects(const core::Region& changed,
     }
   }
 
-  // Encode the sub-rectangles, in parallel if more than one thread is
-  // configured. The serial path is preserved exactly to guarantee
-  // identical behaviour when threading is disabled.
-  if (nThreads <= 1) {
+  // Tight (zlib streams 0–3) and ZRLE maintain a single continuous zlib
+  // compressor state that the client's decompressor must mirror exactly.
+  // Parallel workers each have their own independent zlib context, so
+  // stitching their outputs together would present the client with
+  // interleaved data from different zlib sessions — not a valid stream.
+  // Fall back to serial encoding whenever any active encoder is stateful.
+  bool statefulEncoder = false;
+  for (int enc : activeEncoders) {
+    if (enc == encoderTight || enc == encoderZRLE) {
+      statefulEncoder = true;
+      break;
+    }
+  }
+
+  if (nThreads <= 1 || statefulEncoder) {
     for (rect = subRects.begin(); rect != subRects.end(); ++rect)
       writeSubRect(*rect, pb);
   } else {
