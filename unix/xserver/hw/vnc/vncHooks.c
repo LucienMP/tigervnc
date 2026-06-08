@@ -333,20 +333,26 @@ void vncGetScreenImage(int scrIdx, int x, int y, int width, int height,
 {
   ScreenPtr pScreen = screenInfo.screens[scrIdx];
   vncHooksScreenPtr vncHooksScreen = vncHooksScreenPrivate(pScreen);
-
+  DrawablePtr pDrawable = (DrawablePtr) pScreen->root;
   int i;
 
   vncHooksScreen->ignoreHooks++;
 
-  // We do one line at a time since GetImage() cannot handle stride
-  for (i = y; i < y + height; i++) {
-    DrawablePtr pDrawable;
-    pDrawable = (DrawablePtr) pScreen->root;
-
-    (*pScreen->GetImage) (pDrawable, x, i, width, 1,
-                          ZPixmap, (unsigned long)~0L, buffer);
-
-    buffer += strideBytes;
+  // GetImage() pads each scanline to the display's scanline alignment
+  // (PixmapBytePad; typically 4 bytes for 32bpp ZPixmap). When that
+  // natural stride matches the caller's buffer stride, the entire
+  // rectangle fits in a single call — no per-scanline dispatch needed.
+  if (PixmapBytePad(width, pDrawable->depth) == strideBytes) {
+    (*pScreen->GetImage)(pDrawable, x, y, width, height,
+                         ZPixmap, (unsigned long)~0L, buffer);
+  } else {
+    // Stride mismatch (non-32bpp or unusual padding). Fall back to one
+    // line at a time so each scanline lands at the right buffer offset.
+    for (i = y; i < y + height; i++) {
+      (*pScreen->GetImage)(pDrawable, x, i, width, 1,
+                           ZPixmap, (unsigned long)~0L, buffer);
+      buffer += strideBytes;
+    }
   }
 
   vncHooksScreen->ignoreHooks--;
