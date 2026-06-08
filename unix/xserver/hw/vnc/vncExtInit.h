@@ -47,6 +47,7 @@ void vncHandleSocketEvent(int fd, int scrIdx, int read, int write);
 void vncCallBlockHandlers(int* timeout);
 
 int vncGetAvoidShiftNumLock(void);
+int vncGetImageBatch(void);
 
 int vncGetSetPrimary(void);
 int vncGetSendPrimary(void);
