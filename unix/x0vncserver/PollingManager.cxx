@@ -38,8 +38,18 @@
 #include <rfb/ServerCore.h>
 
 #include <x0vncserver/PollingManager.h>
+#include <x0vncserver/PollingManagerSIMD.h>
 
 static core::LogWriter vlog("PollingMgr");
+
+// Runtime AVX2 capability flag: checked once at first use.
+static int s_hasAvx2 = -1;
+static inline bool hasAvx2()
+{
+  if (s_hasAvx2 < 0)
+    s_hasAvx2 = __builtin_cpu_supports("avx2") ? 1 : 0;
+  return s_hasAvx2;
+}
 
 const int PollingManager::m_pollingOrder[32] = {
    0, 16,  8, 24,  4, 20, 12, 28,
@@ -214,14 +224,30 @@ int PollingManager::checkRow(int x, int y, int w)
   // First, handle full-size (32 pixels wide) tiles.
   int nTilesChanged = 0;
   int nBytesPerTile = 32 * m_bytesPerPixel;
-  for (int i = 0; i < w / 32; i++) {
-    if (memcmp(ptr_old, ptr_new, nBytesPerTile)) {
-      *pChangeFlags = true;
-      nTilesChanged++;
+  int nFullTiles = w / 32;
+
+  // Fast path: AVX2 processes 4 × 32-byte = 128-byte (32-pixel × 4bpp) tiles
+  // in one pass, eliminating per-tile memcmp call overhead.
+  // m_changeFlags is zeroed at the top of pollScreen(), so any flag now set
+  // was raised by this scan — the count equals the number of set flags.
+  if (m_bytesPerPixel == 4 && hasAvx2()) {
+    pm_avx2_check_tiles_32bpp(ptr_old, ptr_new, pChangeFlags, nFullTiles);
+    for (int i = 0; i < nFullTiles; i++)
+      if (pChangeFlags[i])
+        nTilesChanged++;
+    pChangeFlags += nFullTiles;
+    ptr_old += nFullTiles * nBytesPerTile;
+    ptr_new += nFullTiles * nBytesPerTile;
+  } else {
+    for (int i = 0; i < nFullTiles; i++) {
+      if (memcmp(ptr_old, ptr_new, nBytesPerTile)) {
+        *pChangeFlags = true;
+        nTilesChanged++;
+      }
+      pChangeFlags++;
+      ptr_old += nBytesPerTile;
+      ptr_new += nBytesPerTile;
     }
-    pChangeFlags++;
-    ptr_old += nBytesPerTile;
-    ptr_new += nBytesPerTile;
   }
 
   // Handle the rightmost pixels, if the width is not a multiple of 32.

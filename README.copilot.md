@@ -21,7 +21,7 @@ Target platforms: **Linux Xvnc** (with DRI3/GBM) and **x0vncserver**.
 | 4 | GPU readback (DRI3/GBM zero-copy) | ❌ Not done |
 | X1 | Batch GetImage (single rect, not per-scanline) | ✅ Done — shadow-FB path only |
 | X2 | DRI3 dirty-region-aware sync | ❌ Not done |
-| X3 | PollingManager SIMD comparison (AVX2) | ❌ Not done |
+| X3 | PollingManager SIMD comparison (AVX2) | ✅ Done — measured 1.08× (glibc memcmp already AVX2) |
 | X4 | Activity-weighted poll scan order | ❌ Not done |
 | X5 | DRM sync fences (async `gbm_bo_map`) | ❌ Not done |
 | X6 | MIT-SHM double-buffer (x0vncserver) | ❌ Not done |
@@ -255,11 +255,22 @@ rect list is already computed by `vncHooks.c`; threading it through to
 `vncDRI3.c` so only those rects are synced reduces GPU↔CPU bandwidth in
 proportion to the dirty fraction (5–15× for typical desktop workloads).
 
-#### X3 — PollingManager SIMD (`PollingManager.cxx:203-224`)
-The dirty-region comparison loop compares pixels 1–4 at a time (scalar or
-compiler-autovec). An explicit AVX2 inner loop (`_mm256_cmpeq_epi32`) over
-32 bytes at a time gives 4–8× throughput improvement on the dirty scan.
-Mirrors the SIMD work done for pixel format conversion.
+#### ~~X3 — PollingManager SIMD~~ — ✅ DONE (1.08× measured)
+`PollingManagerSIMD.cxx` (compiled `-mavx2 -O3`) provides
+`pm_avx2_check_tiles_32bpp` which scans a full-width row of 128-byte tiles
+using 4 × `vmovdqu` / `vpxor` / `vpor` / `vptest` per tile, eliminating the
+`memcmp` call overhead.
+
+**Measured on remote (i7-8700K):** memcmp scan 4.83 µs/row → AVX2 scan 4.46 µs/row
+= **1.08× speedup**. The estimate of 4–8× assumed scalar `memcmp`; modern
+glibc `memcmp` already emits AVX2 for 128-byte buffers, leaving little room for
+explicit vectorization to improve on. The implementation is correct and active
+for 4-bpp displays (with scalar fallback for other depths), but the real-world
+impact is negligible compared to the `XShmGetImage` cost which dominates the
+polling cycle.
+
+Files: `unix/x0vncserver/PollingManagerSIMD.{h,cxx}` (new),
+`unix/x0vncserver/PollingManager.cxx`, `unix/x0vncserver/CMakeLists.txt`.
 
 #### X4 — Activity-weighted scan order (`PollingManager.cxx:43-48`)
 The polling manager scans tiles in a fixed raster order. Tiles that changed

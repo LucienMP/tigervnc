@@ -6,6 +6,7 @@ add_executable(x0vncserver
   Geometry.cxx
   Image.cxx
   PollingManager.cxx
+  PollingManagerSIMD.cxx
   PollingScheduler.cxx
   TimeMillis.cxx
   qnum_to_xorgevdev.c
@@ -17,6 +18,11 @@ add_executable(x0vncserver
   XSelection.cxx
   ../vncconfig/QueryConnectDialog.cxx
 )
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  set_source_files_properties(PollingManagerSIMD.cxx PROPERTIES
+    COMPILE_FLAGS "-mavx2 -O3")
+endif()
 
 target_include_directories(x0vncserver SYSTEM PUBLIC ${X11_INCLUDE_DIR})
 target_include_directories(x0vncserver PUBLIC ${CMAKE_SOURCE_DIR}/unix/common)
