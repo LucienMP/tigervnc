@@ -19,7 +19,7 @@ Target platforms: **Linux Xvnc** (with DRI3/GBM) and **x0vncserver**.
 | 5b | Wire GPU JPEG into `EncodeManager` hot path | ❌ Not done |
 | 3 | Server-side video encoder (AV1 via VA-API / NVENC) | ❌ Not done |
 | 4 | GPU readback (DRI3/GBM zero-copy) | ❌ Not done |
-| X1 | Batch GetImage (single rect, not per-scanline) | ❌ Not done |
+| X1 | Batch GetImage (single rect, not per-scanline) | ✅ Done — shadow-FB path only |
 | X2 | DRI3 dirty-region-aware sync | ❌ Not done |
 | X3 | PollingManager SIMD comparison (AVX2) | ❌ Not done |
 | X4 | Activity-weighted poll scan order | ❌ Not done |
@@ -233,12 +233,20 @@ supported by RTX 3080 via NVENC (`av1_nvenc`, Ampere+).
 | X6 | MIT-SHM double-buffer (x0vncserver) | `Image.cxx:261` | Removes one capture/encode serialization point |
 | X7 | Present extension + DRI3 flip | `vncPresent.c:86` | True zero-copy for GL/Vulkan desktops |
 
-#### X1 — Batch GetImage (`vncHooks.c:346`)
-The current `vncHooks.c` calls `GetImage` once per scanline inside a loop.
-At 1080p that is **1080 X protocol round-trips per captured region**, each
-with its own IPC overhead. A single `GetImage` call covering the full dirty
-rectangle would cut that to 1 round-trip. This is the highest-leverage change
-in the Xvnc capture path and requires only a handful of lines to fix.
+#### ~~X1 — Batch GetImage~~ — ✅ DONE (shadow-FB path)
+`vncGetScreenImage()` (called when Xvnc uses a shadow framebuffer, e.g. during
+screen resize or when launched without a direct framebuffer pointer) previously
+called `pScreen->GetImage` once per scanline. The fix batches the entire dirty
+rect in a single `GetImage` call, using `PixmapBytePad(width, depth)` to verify
+the stride matches so no extra copy is needed.
+
+**Scope caveat**: in normal Xvnc operation `vncFbptr[scr]` is non-null and
+`XserverDesktop` uses the raw framebuffer directly — `vncGetScreenImage` is
+never reached. The optimization fires only in shadow-framebuffer mode. An
+`-GetImageBatch` BoolParameter and stats counter (`VNC_GETIMAGE_STAT_INTERVAL`)
+are wired in for when the path IS exercised.
+
+Files: `unix/xserver/hw/vnc/vncHooks.c`, `unix/xserver/hw/vnc/vncExtInit.{cc,h}`.
 
 #### X2 — DRI3 dirty-region-aware sync (`vncDRI3.c:272-392`)
 `vncDRI3.c` currently syncs the **entire pixmap** back to CPU on every

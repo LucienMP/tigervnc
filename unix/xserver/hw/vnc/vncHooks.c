@@ -22,6 +22,7 @@
 #endif
 
 #include <stdio.h>
+#include <time.h>
 
 #include "vncHooks.h"
 #include "vncExtInit.h"
@@ -328,31 +329,70 @@ int vncHooksInit(int scrIdx)
 // provided buffer. It lives here rather than in XorgGlue.c because it
 // temporarily pauses the hooks.
 
+// ---------------------------------------------------------------------------
+// GetImage performance stats — accumulated over the process lifetime.
+// Printed to the X server log every VNC_GETIMAGE_STAT_INTERVAL calls so
+// both the batch and per-scanline paths can be compared at runtime by
+// toggling -GetImageBatch=0/1 between server restarts.
+
+#define VNC_GETIMAGE_STAT_INTERVAL 500
+
+static struct {
+  long long calls;       // total vncGetScreenImage invocations
+  long long batchCalls;  // calls that took the fast (single GetImage) path
+  long long totalNs;     // wall-clock nanoseconds inside GetImage calls
+} getimageStat;
+
+static long long monoNs(void)
+{
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (long long)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
+
 void vncGetScreenImage(int scrIdx, int x, int y, int width, int height,
                        char *buffer, int strideBytes)
 {
   ScreenPtr pScreen = screenInfo.screens[scrIdx];
   vncHooksScreenPtr vncHooksScreen = vncHooksScreenPrivate(pScreen);
   DrawablePtr pDrawable = (DrawablePtr) pScreen->root;
+  long long t0, t1;
   int i;
 
   vncHooksScreen->ignoreHooks++;
 
-  // GetImage() pads each scanline to the display's scanline alignment
-  // (PixmapBytePad; typically 4 bytes for 32bpp ZPixmap). When that
-  // natural stride matches the caller's buffer stride, the entire
-  // rectangle fits in a single call — no per-scanline dispatch needed.
-  if (PixmapBytePad(width, pDrawable->depth) == strideBytes) {
+  t0 = monoNs();
+
+  // GetImage() pads each scanline to PixmapBytePad(width, depth) bytes.
+  // For 32bpp (depth 24 stored as 32bpp) this equals width*4, matching
+  // the VNC shadow buffer stride — so the full rect fits in one call.
+  // The GetImageBatch parameter lets us disable this for benchmarking.
+  if (vncGetImageBatch() &&
+      PixmapBytePad(width, pDrawable->depth) == strideBytes) {
     (*pScreen->GetImage)(pDrawable, x, y, width, height,
                          ZPixmap, (unsigned long)~0L, buffer);
+    getimageStat.batchCalls++;
   } else {
-    // Stride mismatch (non-32bpp or unusual padding). Fall back to one
-    // line at a time so each scanline lands at the right buffer offset.
+    // Stride mismatch or batch disabled: one scanline at a time.
     for (i = y; i < y + height; i++) {
       (*pScreen->GetImage)(pDrawable, x, i, width, 1,
                            ZPixmap, (unsigned long)~0L, buffer);
       buffer += strideBytes;
     }
+  }
+
+  t1 = monoNs();
+  getimageStat.totalNs += t1 - t0;
+  getimageStat.calls++;
+
+  if (getimageStat.calls % VNC_GETIMAGE_STAT_INTERVAL == 0) {
+    long long calls  = getimageStat.calls;
+    long long batch  = getimageStat.batchCalls;
+    double    totalMs = getimageStat.totalNs / 1e6;
+    double    avgUs   = getimageStat.totalNs / (double)calls / 1e3;
+    ErrorF("vncGetScreenImage: %lld calls, %lld batch (%.0f%%), "
+           "%.1f ms total, %.2f us/call avg\n",
+           calls, batch, 100.0 * batch / calls, totalMs, avgUs);
   }
 
   vncHooksScreen->ignoreHooks--;

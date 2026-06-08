@@ -91,6 +91,12 @@ core::BoolParameter
   avoidShiftNumLock("AvoidShiftNumLock",
                     "Avoid fake Shift presses for keys affected by "
                     "NumLock.", true);
+core::BoolParameter
+  getImageBatch("GetImageBatch",
+                "Capture dirty rectangles with a single GetImage call "
+                "instead of one per scanline. Disable to benchmark against "
+                "the original per-scanline path.",
+                true);
 core::StringListParameter
   allowOverride("AllowOverride",
                 "Comma separated list of parameters that can be "
@@ -299,6 +305,11 @@ void vncCallBlockHandlers(int* timeout)
 int vncGetAvoidShiftNumLock(void)
 {
   return (bool)avoidShiftNumLock;
+}
+
+int vncGetImageBatch(void)
+{
+  return (bool)getImageBatch;
 }
 
 int vncGetSetPrimary(void)
