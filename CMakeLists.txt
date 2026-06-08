@@ -155,6 +155,46 @@ endif()
 # Check for zlib
 find_package(ZLIB REQUIRED)
 
+# Allow selecting an accelerated, zlib-compatible implementation (zlib-ng).
+# zlib-ng built in compat mode is a drop-in replacement for stock zlib and
+# requires no source changes; it simply needs to be the zlib that is found
+# (e.g. installed system-wide or pointed to via ZLIB_ROOT).
+set(ZLIB_PROVIDER "auto" CACHE STRING
+    "Which zlib implementation to use: auto, zlibng or system")
+set_property(CACHE ZLIB_PROVIDER PROPERTY STRINGS auto zlibng system)
+
+if(NOT ZLIB_PROVIDER STREQUAL "system")
+  # zlib-ng's compat header defines the ZLIBNG_VERSION macro in addition to
+  # the standard zlib API. Detecting the macro tells us we are compiling
+  # against zlib-ng's headers (and therefore using zlib-ng).
+  set(CMAKE_REQUIRED_LIBRARIES ${ZLIB_LIBRARIES})
+  set(CMAKE_REQUIRED_INCLUDES ${ZLIB_INCLUDE_DIRS})
+
+  set(ZLIBNG_TEST_SOURCE "\n
+    #include <zlib.h>\n
+    #ifndef ZLIBNG_VERSION\n
+    #error not zlib-ng\n
+    #endif\n
+    int main(void) { return 0; }")
+
+  check_c_source_compiles("${ZLIBNG_TEST_SOURCE}" FOUND_ZLIBNG)
+
+  set(CMAKE_REQUIRED_LIBRARIES)
+  set(CMAKE_REQUIRED_INCLUDES)
+
+  if(FOUND_ZLIBNG)
+    set(HAVE_ZLIBNG 1)
+    message(STATUS "Using accelerated zlib-ng for compression")
+  elseif(ZLIB_PROVIDER STREQUAL "zlibng")
+    message(FATAL_ERROR "ZLIB_PROVIDER=zlibng was requested but the zlib that "
+            "was found is not zlib-ng. Install zlib-ng (compat mode) and point "
+            "ZLIB_ROOT at it, or set ZLIB_PROVIDER=system.")
+  else()
+    message(STATUS "Warning: You are not using zlib-ng. Compression performance "
+            "may suffer. Install zlib-ng (compat mode) for better performance.")
+  endif()
+endif()
+
 # Check for pixman
 find_package(Pixman REQUIRED)
 
@@ -205,6 +245,36 @@ if(ENABLE_H264)
     else()
       message(WARNING "FFMPEG support can't be found")
     endif()
+  endif()
+endif()
+
+# Optional NVIDIA nvJPEG backend for GPU-accelerated full-colour JPEG
+# encoding. Off by default: it pulls in the CUDA toolkit and only helps
+# high-resolution full-colour workloads where the CPU JPEG encoders are
+# the bottleneck.
+option(ENABLE_NVJPEG "Enable NVIDIA nvJPEG GPU JPEG encoding backend" OFF)
+if(ENABLE_NVJPEG)
+  find_package(NvJpeg)
+  if(NVJPEG_FOUND)
+    set(HAVE_NVJPEG 1)
+    message(STATUS "Building with NVIDIA nvJPEG GPU JPEG backend")
+  else()
+    message(WARNING "ENABLE_NVJPEG was requested but nvJPEG / CUDA could "
+            "not be found. The GPU JPEG backend will be unavailable.")
+  endif()
+endif()
+
+# Optional VA-API GPU JPEG backend. Vendor-neutral: works on Intel GPUs
+# and AMD GPUs that expose a JPEG encode entrypoint. Off by default.
+option(ENABLE_VAAPI "Enable VA-API GPU JPEG encoding backend (Intel/AMD)" OFF)
+if(ENABLE_VAAPI)
+  find_package(VAAPI)
+  if(VAAPI_FOUND)
+    set(HAVE_VAAPI 1)
+    message(STATUS "Building with VA-API GPU JPEG backend (Intel/AMD)")
+  else()
+    message(WARNING "ENABLE_VAAPI was requested but libva could not be "
+            "found. The VA-API JPEG backend will be unavailable.")
   endif()
 endif()
 

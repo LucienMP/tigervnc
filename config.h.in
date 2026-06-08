@@ -14,6 +14,11 @@
 #cmakedefine HAVE_XRANDR
 #cmakedefine HAVE_XTEST
 
+#cmakedefine HAVE_ZLIBNG
+
+#cmakedefine HAVE_NVJPEG
+#cmakedefine HAVE_VAAPI
+
 #cmakedefine HAVE_H264
 #cmakedefine HAVE_VIDEO_PROCESSOR_MFT
 #cmakedefine HAVE_LIBAV

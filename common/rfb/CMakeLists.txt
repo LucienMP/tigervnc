@@ -26,12 +26,15 @@ add_library(rfb STATIC
   HextileEncoder.cxx
   JpegCompressor.cxx
   JpegDecompressor.cxx
+  JpegGpuBackend.cxx
   JPEGDecoder.cxx
   JPEGEncoder.cxx
   KeyRemapper.cxx
   KeysymStr.c
   PixelBuffer.cxx
   PixelFormat.cxx
+  PixelFormatSSSE3.cxx
+  PixelFormatAVX2.cxx
   RREEncoder.cxx
   RREDecoder.cxx
   RawDecoder.cxx
@@ -58,6 +61,16 @@ add_library(rfb STATIC
   ZRLEDecoder.cxx
   encodings.cxx
   obfuscate.cxx)
+
+# SIMD-accelerated pixel conversion helpers.
+# Each TU is compiled with only the flags it needs so the base build stays
+# portable.  Runtime dispatch in PixelFormat.cxx guards actual use.
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  set_source_files_properties(PixelFormatSSSE3.cxx
+    PROPERTIES COMPILE_FLAGS "-msse4.1")
+  set_source_files_properties(PixelFormatAVX2.cxx
+    PROPERTIES COMPILE_FLAGS "-mavx2")
+endif()
 
 target_include_directories(rfb PUBLIC ${CMAKE_SOURCE_DIR}/common)
 target_include_directories(rfb SYSTEM PUBLIC ${JPEG_INCLUDE_DIR})
@@ -87,6 +100,25 @@ if(WIN32)
   target_include_directories(rfb PUBLIC ${CMAKE_SOURCE_DIR}/win)
   target_sources(rfb PRIVATE WinPasswdValidator.cxx)
 endif(WIN32)
+
+# Optional NVIDIA nvJPEG backend for GPU-accelerated full-colour JPEG
+# encoding. Always builds the stub (NvJpegBackend.cxx compiles to a
+# no-op factory unless HAVE_NVJPEG is defined).
+target_sources(rfb PRIVATE NvJpegBackend.cxx)
+if(ENABLE_NVJPEG AND NVJPEG_FOUND)
+  target_include_directories(rfb SYSTEM PUBLIC ${NVJPEG_INCLUDE_DIRS}
+                             ${CUDA_INCLUDE_DIRS})
+  target_link_libraries(rfb ${NVJPEG_LIBRARIES} ${CUDA_LIBRARIES})
+endif()
+
+# Optional VA-API backend (Intel/AMD). Always builds the stub
+# (VaapiJpegBackend.cxx compiles to a no-op factory unless HAVE_VAAPI is
+# defined).
+target_sources(rfb PRIVATE VaapiJpegBackend.cxx)
+if(ENABLE_VAAPI AND VAAPI_FOUND)
+  target_include_directories(rfb SYSTEM PUBLIC ${VAAPI_INCLUDE_DIRS})
+  target_link_libraries(rfb ${VAAPI_LIBRARIES})
+endif()
 
 if(PAM_FOUND)
   target_sources(rfb PRIVATE UnixPasswordValidator.cxx)
