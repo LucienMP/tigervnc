@@ -24,6 +24,9 @@
 #include <rfb/Encoder.h>
 #include <rfb/PixelBuffer.h>
 #include <rfb/Palette.h>
+#include <rfb/SConnection.h>
+
+#include <rdr/OutStream.h>
 
 using namespace rfb;
 
@@ -38,6 +41,13 @@ Encoder::Encoder(SConnection *conn_, int encoding_,
 
 Encoder::~Encoder()
 {
+}
+
+rdr::OutStream* Encoder::getOutStream()
+{
+  if (out != nullptr)
+    return out;
+  return conn->getOutStream();
 }
 
 void Encoder::writeSolidRect(int width, int height,

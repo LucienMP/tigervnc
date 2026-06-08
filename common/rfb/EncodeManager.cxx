@@ -25,9 +25,18 @@
 
 #include <stdlib.h>
 
+#include <algorithm>
+#include <atomic>
+#include <exception>
+#include <mutex>
+#include <thread>
+
+#include <core/Configuration.h>
 #include <core/LogWriter.h>
 #include <core/i18n.h>
 #include <core/string.h>
+
+#include <rdr/MemOutStream.h>
 
 #include <rfb/Cursor.h>
 #include <rfb/EncodeManager.h>
@@ -49,6 +58,15 @@
 using namespace rfb;
 
 static core::LogWriter vlog("EncodeManager");
+
+// Number of threads to use when encoding a frame buffer update. A value
+// of 0 means "auto", which uses roughly a quarter of the available CPU
+// cores. A value of 1 disables threading entirely (serial encoding).
+static core::IntParameter encodeThreads("EncodeThreads",
+  "Number of threads to use for encoding frame buffer updates. "
+  "0 means automatic (a quarter of the available CPU cores), "
+  "1 disables threaded encoding.",
+  0, 0, 1024);
 
 // Split each rectangle into smaller ones no larger than this area,
 // and no wider than this width.
@@ -140,21 +158,66 @@ static const char *encoderTypeName(EncoderType type)
   return _("Unknown encoder type");
 }
 
+// A WorkerContext gives a worker thread a private set of encoders and
+// scratch pixel buffers, so that sub-rectangles can be encoded fully
+// independently and in parallel.
+struct EncodeManager::WorkerContext {
+  std::vector<Encoder*> encoders;
+  EncodeManager::OffsetPixelBuffer offsetPixelBuffer;
+  ManagedPixelBuffer convertedPixelBuffer;
+
+  ~WorkerContext() {
+    for (Encoder* encoder : encoders)
+      delete encoder;
+  }
+};
+
+static void createEncoderSet(std::vector<Encoder*>& encs, SConnection* conn)
+{
+  encs.resize(encoderClassMax, nullptr);
+  encs[encoderRaw] = new RawEncoder(conn);
+  encs[encoderRRE] = new RREEncoder(conn);
+  encs[encoderHextile] = new HextileEncoder(conn);
+  encs[encoderTight] = new TightEncoder(conn);
+  encs[encoderTightJPEG] = new TightJPEGEncoder(conn);
+  encs[encoderZRLE] = new ZRLEEncoder(conn);
+  encs[encoderJPEG] = new JPEGEncoder(conn);
+}
+
 EncodeManager::EncodeManager(SConnection* conn_)
   : conn(conn_), recentChangeTimer(this)
 {
   StatsVector::iterator iter;
+  unsigned int hwThreads;
 
-  encoders.resize(encoderClassMax, nullptr);
   activeEncoders.resize(encoderTypeMax, encoderRaw);
 
-  encoders[encoderRaw] = new RawEncoder(conn);
-  encoders[encoderRRE] = new RREEncoder(conn);
-  encoders[encoderHextile] = new HextileEncoder(conn);
-  encoders[encoderTight] = new TightEncoder(conn);
-  encoders[encoderTightJPEG] = new TightJPEGEncoder(conn);
-  encoders[encoderZRLE] = new ZRLEEncoder(conn);
-  encoders[encoderJPEG] = new JPEGEncoder(conn);
+  createEncoderSet(encoders, conn);
+
+  // Resolve the number of encoder threads to use.
+  hwThreads = std::thread::hardware_concurrency();
+  if (encodeThreads == 0) {
+    // Automatic: use roughly a quarter of the available cores.
+    if (hwThreads == 0)
+      nThreads = 1;
+    else
+      nThreads = std::max(1u, hwThreads / 4);
+  } else {
+    nThreads = encodeThreads;
+  }
+  if (nThreads < 1)
+    nThreads = 1;
+
+  if (nThreads > 1) {
+    vlog.info("Using %d threads for encoding", nThreads);
+    // The main thread uses the primary encoders[] set, so we only need
+    // one extra worker context per additional thread.
+    for (int i = 1; i < nThreads; i++) {
+      std::unique_ptr<WorkerContext> ctx(new WorkerContext);
+      createEncoderSet(ctx->encoders, conn);
+      workers.push_back(std::move(ctx));
+    }
+  }
 
   updates = 0;
   memset(&copyStats, 0, sizeof(copyStats));
@@ -173,6 +236,9 @@ EncodeManager::~EncodeManager()
 
   for (Encoder* encoder : encoders)
     delete encoder;
+
+  // workers (and their encoders) are cleaned up automatically via
+  // unique_ptr / WorkerContext destructor.
 }
 
 void EncodeManager::logStats()
@@ -402,8 +468,6 @@ void EncodeManager::prepareEncoders(bool allowLossy)
 
   int32_t preferred;
 
-  std::vector<int>::iterator iter;
-
   solid = bitmap = bitmapRLE = encoderRaw;
   indexed = indexedRLE = fullColour = encoderRaw;
 
@@ -527,10 +591,22 @@ void EncodeManager::prepareEncoders(bool allowLossy)
   activeEncoders[encoderIndexedRLE] = indexedRLE;
   activeEncoders[encoderFullColour] = fullColour;
 
-  for (iter = activeEncoders.begin(); iter != activeEncoders.end(); ++iter) {
+  // Apply the client's compression/quality settings to the primary
+  // encoder set as well as every worker context's encoder set, so that
+  // a sub-rectangle encodes identically regardless of which thread
+  // handles it.
+  configureEncoders(encoders, allowLossy);
+  for (std::unique_ptr<WorkerContext>& w : workers)
+    configureEncoders(w->encoders, allowLossy);
+}
+
+void EncodeManager::configureEncoders(std::vector<Encoder*>& encs,
+                                      bool allowLossy)
+{
+  for (int active : activeEncoders) {
     Encoder *encoder;
 
-    encoder = encoders[*iter];
+    encoder = encs[active];
 
     encoder->setCompressLevel(conn->client.compressLevel);
 
@@ -836,6 +912,7 @@ void EncodeManager::writeRects(const core::Region& changed,
 {
   std::vector<core::Rect> rects;
   std::vector<core::Rect>::const_iterator rect;
+  std::vector<core::Rect> subRects;
 
   changed.get_rects(&rects);
   for (rect = rects.begin(); rect != rects.end(); ++rect) {
@@ -847,7 +924,7 @@ void EncodeManager::writeRects(const core::Region& changed,
 
     // No split necessary?
     if (((w*h) < SubRectMaxArea) && (w < SubRectMaxWidth)) {
-      writeSubRect(*rect, pb);
+      subRects.push_back(*rect);
       continue;
     }
 
@@ -868,9 +945,19 @@ void EncodeManager::writeRects(const core::Region& changed,
         if (sr.br.x > rect->br.x)
           sr.br.x = rect->br.x;
 
-        writeSubRect(sr, pb);
+        subRects.push_back(sr);
       }
     }
+  }
+
+  // Encode the sub-rectangles, in parallel if more than one thread is
+  // configured. The serial path is preserved exactly to guarantee
+  // identical behaviour when threading is disabled.
+  if (nThreads <= 1) {
+    for (rect = subRects.begin(); rect != subRects.end(); ++rect)
+      writeSubRect(*rect, pb);
+  } else {
+    writeRectsParallel(subRects, pb);
   }
 }
 
@@ -958,6 +1045,187 @@ void EncodeManager::writeSubRect(const core::Rect& rect,
   encoder->writeRect(ppb, info.palette);
 
   endRect();
+}
+
+void EncodeManager::encodeSubRect(WorkerContext* ctx,
+                                  const core::Rect& rect,
+                                  const PixelBuffer* pb,
+                                  rdr::MemOutStream* out,
+                                  SubRectResult* res)
+{
+  // The main thread passes a null context and uses the primary encoder
+  // set and scratch buffers; worker threads use their own private set.
+  std::vector<Encoder*>& encs = ctx ? ctx->encoders : encoders;
+  OffsetPixelBuffer& offBuf = ctx ? ctx->offsetPixelBuffer
+                                  : offsetPixelBuffer;
+  ManagedPixelBuffer& convBuf = ctx ? ctx->convertedPixelBuffer
+                                    : convertedPixelBuffer;
+
+  PixelBuffer *ppb;
+
+  Encoder *encoder;
+
+  struct RectInfo info;
+  unsigned int divisor, maxColours;
+
+  bool useRLE;
+  EncoderType type;
+
+  // This mirrors the analysis performed by writeSubRect(), but operates
+  // entirely on caller-provided state so it is safe to run concurrently.
+  if (conn->client.compressLevel == -1)
+    divisor = 2 * 8;
+  else
+    divisor = conn->client.compressLevel * 8;
+  if (divisor < 4)
+    divisor = 4;
+
+  maxColours = rect.area()/divisor;
+
+  if ((activeEncoders[encoderFullColour] == encoderTightJPEG) ||
+      (activeEncoders[encoderFullColour] == encoderJPEG)) {
+    if ((conn->client.compressLevel != -1) && (conn->client.compressLevel < 2))
+      maxColours = 24;
+    else
+      maxColours = 96;
+  }
+
+  if (maxColours < 2)
+    maxColours = 2;
+
+  encoder = encs[activeEncoders[encoderIndexedRLE]];
+  if (maxColours > encoder->maxPaletteSize)
+    maxColours = encoder->maxPaletteSize;
+  encoder = encs[activeEncoders[encoderIndexed]];
+  if (maxColours > encoder->maxPaletteSize)
+    maxColours = encoder->maxPaletteSize;
+
+  ppb = preparePixelBuffer(offBuf, convBuf, rect, pb, true);
+
+  if (!analyseRect(ppb, &info, maxColours))
+    info.palette.clear();
+
+  useRLE = info.rleRuns <= (rect.area() * 2);
+
+  switch (info.palette.size()) {
+  case 0:
+    type = encoderFullColour;
+    break;
+  case 1:
+    type = encoderSolid;
+    break;
+  case 2:
+    if (useRLE)
+      type = encoderBitmapRLE;
+    else
+      type = encoderBitmap;
+    break;
+  default:
+    if (useRLE)
+      type = encoderIndexedRLE;
+    else
+      type = encoderIndexed;
+  }
+
+  encoder = encs[activeEncoders[type]];
+
+  if (encoder->flags & EncoderUseNativePF)
+    ppb = preparePixelBuffer(offBuf, convBuf, rect, pb, false);
+
+  // Redirect the encoder's output into the worker's private buffer.
+  encoder->setOutStream(out);
+  encoder->writeRect(ppb, info.palette);
+  encoder->setOutStream(nullptr);
+
+  res->klass = activeEncoders[type];
+  res->type = type;
+  res->encoding = encoder->encoding;
+  res->rect = rect;
+}
+
+void EncodeManager::commitSubRect(const SubRectResult& res,
+                                  rdr::MemOutStream* out)
+{
+  Encoder *encoder;
+  int equiv;
+
+  // Replicate the bookkeeping normally performed by startRect()/endRect(),
+  // but emit the pre-encoded payload instead of running the encoder. The
+  // resulting byte stream is identical to the serial path.
+  encoder = encoders[res.klass];
+
+  beforeLength = conn->getOutStream()->length();
+
+  stats[res.klass][res.type].rects++;
+  stats[res.klass][res.type].pixels += res.rect.area();
+  equiv = 12 + res.rect.area() * (conn->client.pf().bpp/8);
+  stats[res.klass][res.type].equivalent += equiv;
+
+  conn->writer()->startRect(res.rect, res.encoding);
+  conn->getOutStream()->writeBytes(out->data(), out->length());
+  conn->writer()->endRect();
+
+  if ((encoder->flags & EncoderLossy) &&
+      ((encoder->losslessQuality == -1) ||
+       (encoder->getQualityLevel() < encoder->losslessQuality)))
+    lossyRegion.assign_union(res.rect);
+  else
+    lossyRegion.assign_subtract(res.rect);
+
+  pendingRefreshRegion.assign_subtract(res.rect);
+
+  stats[res.klass][res.type].bytes +=
+    conn->getOutStream()->length() - beforeLength;
+}
+
+void EncodeManager::writeRectsParallel(const std::vector<core::Rect>& rects,
+                                       const PixelBuffer* pb)
+{
+  size_t n = rects.size();
+
+  if (n == 0)
+    return;
+
+  std::vector<SubRectResult> results(n);
+  std::vector<std::unique_ptr<rdr::MemOutStream>> buffers(n);
+  for (size_t i = 0; i < n; i++)
+    buffers[i].reset(new rdr::MemOutStream());
+
+  std::atomic<size_t> nextIdx(0);
+  std::exception_ptr workerExc;
+  std::mutex excMutex;
+
+  auto work = [&](WorkerContext* ctx) {
+    try {
+      size_t i;
+      while ((i = nextIdx.fetch_add(1)) < n)
+        encodeSubRect(ctx, rects[i], pb, buffers[i].get(), &results[i]);
+    } catch (...) {
+      std::lock_guard<std::mutex> lock(excMutex);
+      if (!workerExc)
+        workerExc = std::current_exception();
+    }
+  };
+
+  // Launch one thread per extra worker context, then let the main thread
+  // participate using the primary encoder set.
+  std::vector<std::thread> threads;
+  threads.reserve(workers.size());
+  for (std::unique_ptr<WorkerContext>& w : workers)
+    threads.emplace_back(work, w.get());
+
+  work(nullptr);
+
+  for (std::thread& t : threads)
+    t.join();
+
+  if (workerExc)
+    std::rethrow_exception(workerExc);
+
+  // Emit the encoded sub-rectangles in their original order so the
+  // protocol stream matches the serial encoder exactly.
+  for (size_t i = 0; i < n; i++)
+    commitSubRect(results[i], buffers[i].get());
 }
 
 bool EncodeManager::checkSolidTile(const core::Rect& r,
@@ -1088,20 +1356,30 @@ PixelBuffer* EncodeManager::preparePixelBuffer(const core::Rect& rect,
                                                const PixelBuffer *pb,
                                                bool convert)
 {
+  return preparePixelBuffer(offsetPixelBuffer, convertedPixelBuffer,
+                            rect, pb, convert);
+}
+
+PixelBuffer* EncodeManager::preparePixelBuffer(OffsetPixelBuffer& offBuf,
+                                               ManagedPixelBuffer& convBuf,
+                                               const core::Rect& rect,
+                                               const PixelBuffer *pb,
+                                               bool convert)
+{
   const uint8_t* buffer;
   int stride;
 
   // Do wo need to convert the data?
   if (convert && conn->client.pf() != pb->getPF()) {
-    convertedPixelBuffer.setPF(conn->client.pf());
-    convertedPixelBuffer.setSize(rect.width(), rect.height());
+    convBuf.setPF(conn->client.pf());
+    convBuf.setSize(rect.width(), rect.height());
 
     buffer = pb->getBuffer(rect, &stride);
-    convertedPixelBuffer.imageRect(pb->getPF(),
-                                   convertedPixelBuffer.getRect(),
-                                   buffer, stride);
+    convBuf.imageRect(pb->getPF(),
+                      convBuf.getRect(),
+                      buffer, stride);
 
-    return &convertedPixelBuffer;
+    return &convBuf;
   }
 
   // Otherwise we still need to shift the coordinates. We have our own
@@ -1109,10 +1387,10 @@ PixelBuffer* EncodeManager::preparePixelBuffer(const core::Rect& rect,
 
   buffer = pb->getBuffer(rect, &stride);
 
-  offsetPixelBuffer.update(pb->getPF(), rect.width(), rect.height(),
-                           buffer, stride);
+  offBuf.update(pb->getPF(), rect.width(), rect.height(),
+                buffer, stride);
 
-  return &offsetPixelBuffer;
+  return &offBuf;
 }
 
 bool EncodeManager::analyseRect(const PixelBuffer *pb,
