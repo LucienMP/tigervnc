@@ -104,6 +104,13 @@ private:
   // in that tile.
   bool *m_changeFlags;
 
+  // Activity counter per horizontal stripe (one entry per m_heightTiles).
+  // Boosted when a stripe changes; decayed each step. While positive, the
+  // stripe gets an extra scan at a complementary row offset every poll cycle,
+  // reducing detection latency for continuous-motion regions (X4 optimization).
+  int *m_stripeActivity;
+  static const int ACTIVITY_WINDOW = 8; // steps to keep scanning after last change
+
   unsigned int m_pollingStep;
   static const int m_pollingOrder[];
 
