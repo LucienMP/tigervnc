@@ -21,6 +21,7 @@
 #define __RFB_ENCODEMANAGER_H__
 
 #include <vector>
+#include <memory>
 
 #include <stdint.h>
 
@@ -28,6 +29,8 @@
 #include <core/Timer.h>
 
 #include <rfb/PixelBuffer.h>
+
+namespace rdr { class MemOutStream; }
 
 namespace rfb {
 
@@ -91,6 +94,26 @@ namespace rfb {
 
     void writeSubRect(const core::Rect& rect, const PixelBuffer* pb);
 
+    // Parallel encoding support. A WorkerContext holds a private set of
+    // encoders and scratch pixel buffers so that a worker thread can
+    // encode a sub-rectangle completely independently of other threads.
+    class OffsetPixelBuffer;
+    struct WorkerContext;
+    struct SubRectResult {
+      int klass;
+      int type;
+      int encoding;
+      core::Rect rect;
+    };
+
+    void writeRectsParallel(const std::vector<core::Rect>& rects,
+                            const PixelBuffer* pb);
+    void encodeSubRect(WorkerContext* ctx, const core::Rect& rect,
+                       const PixelBuffer* pb, rdr::MemOutStream* out,
+                       SubRectResult* res);
+    void commitSubRect(const SubRectResult& res, rdr::MemOutStream* out);
+    void configureEncoders(std::vector<Encoder*>& encs, bool allowLossy);
+
     bool checkSolidTile(const core::Rect& r, const uint8_t* colourValue,
                         const PixelBuffer *pb);
     void extendSolidAreaByBlock(const core::Rect& r,
@@ -102,6 +125,13 @@ namespace rfb {
                                 const PixelBuffer* pb, core::Rect* er);
 
     PixelBuffer* preparePixelBuffer(const core::Rect& rect,
+                                    const PixelBuffer* pb, bool convert);
+
+    // Reentrant variant that uses caller-provided scratch buffers so it
+    // can be used safely from worker threads.
+    PixelBuffer* preparePixelBuffer(OffsetPixelBuffer& offBuf,
+                                    ManagedPixelBuffer& convBuf,
+                                    const core::Rect& rect,
                                     const PixelBuffer* pb, bool convert);
 
     bool analyseRect(const PixelBuffer *pb,
@@ -158,6 +188,13 @@ namespace rfb {
 
     OffsetPixelBuffer offsetPixelBuffer;
     ManagedPixelBuffer convertedPixelBuffer;
+
+    // Number of encoder threads to use (1 == serial, no threading).
+    int nThreads;
+    // Extra worker contexts (one per additional thread). Index 0 here
+    // corresponds to the second thread; the main thread uses the
+    // primary encoders[]/offsetPixelBuffer/convertedPixelBuffer members.
+    std::vector<std::unique_ptr<WorkerContext>> workers;
   };
 
 }

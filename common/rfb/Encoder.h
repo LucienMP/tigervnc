@@ -22,6 +22,8 @@
 
 #include <stdint.h>
 
+namespace rdr { class OutStream; }
+
 namespace rfb {
   class SConnection;
   class PixelBuffer;
@@ -84,10 +86,22 @@ namespace rfb {
                                 const PixelFormat& pf,
                                 const uint8_t* colour)=0;
 
+    // setOutStream() redirects all output produced by writeRect() and
+    // writeSolidRect() to the given stream instead of the connection's
+    // own output stream. This is used to let worker threads encode into
+    // private buffers. Passing nullptr restores the default behaviour of
+    // writing directly to the connection.
+    void setOutStream(rdr::OutStream* os) { out = os; }
+
   protected:
     // Helper method for redirecting a single colour palette to the
     // short cut method.
     void writeSolidRect(const PixelBuffer* pb, const Palette& palette);
+
+    // The stream that encoders should write their output to. This is
+    // either an override set via setOutStream() or, by default, the
+    // connection's output stream.
+    rdr::OutStream* getOutStream();
 
   public:
     const int encoding;
@@ -102,6 +116,9 @@ namespace rfb {
 
   protected:
     SConnection* conn;
+
+  private:
+    rdr::OutStream* out = nullptr;
   };
 }
 
