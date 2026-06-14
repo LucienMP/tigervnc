@@ -40,6 +40,7 @@
 #include <rfb/PixelBuffer.h>
 #include <rfb/TightConstants.h>
 #include <rfb/TightDecoder.h>
+#include <rfb/TightDecoderSIMD.h>
 
 using namespace rfb;
 
@@ -652,6 +653,22 @@ void TightDecoder::FilterPalette(const T* palette, int palSize,
   T* ptr = outbuf;
   uint8_t bits;
   const uint8_t* srcPtr = inbuf;
+
+  // Accelerate the 32bpp 2-colour case (bitmap / sharp text) with AVX2: it
+  // expands one packed bit per pixel, which the scalar path does in a slow
+  // per-bit inner loop. The 256-colour path stays scalar — an AVX2 gather
+  // measured slower than the simple scalar lookup on x86.
+  static const bool have_avx2 = __builtin_cpu_supports("avx2");
+  if (sizeof(T) == 4 && have_avx2 && palSize <= 2) {
+    while (h-- > 0) {
+      avx2_tightPalette1_32((const uint32_t*)palette, srcPtr,
+                            (uint32_t*)ptr, w);
+      srcPtr += (w + 7) / 8;
+      ptr += stride;
+    }
+    return;
+  }
+
   if (palSize <= 2) {
     // 2-color palette
     while (h > 0) {

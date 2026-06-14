@@ -33,6 +33,8 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     PROPERTIES COMPILE_FLAGS "-mavx2")
   set_source_files_properties(EncodeManagerSIMD.cxx
     PROPERTIES COMPILE_FLAGS "-mavx2")
+  set_source_files_properties(TightDecoderSIMD.cxx
+    PROPERTIES COMPILE_FLAGS "-mavx2")
 endif()
 
 target_include_directories(rfb PUBLIC ${CMAKE_SOURCE_DIR}/common)
@@ -85,6 +87,7 @@ add_library(rfbclient STATIC
   SecurityClient.cxx
   ServerParams.cxx
   TightDecoder.cxx
+  TightDecoderSIMD.cxx
   ZRLEDecoder.cxx)
 
 target_include_directories(rfbclient PUBLIC ${CMAKE_SOURCE_DIR}/common)
