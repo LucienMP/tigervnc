@@ -24,18 +24,16 @@
 
 #ifndef HAVE_VAAPI
 
-// VA-API was not compiled in. Provide a factory that always reports the
-// backend as unavailable so callers fall back to the CPU encoders.
+// VA-API was not compiled in.
 namespace rfb {
-  std::unique_ptr<JpegGpuBackend> createVaapiJpegBackend()
-  {
-    return nullptr;
-  }
+  std::unique_ptr<JpegGpuBackend> createVaapiJpegBackend() { return nullptr; }
+  void vaapiLogCapabilities() {}
 }
 
 #else // HAVE_VAAPI
 
 #include <fcntl.h>
+#include <glob.h>
 #include <unistd.h>
 #include <string.h>
 
@@ -316,54 +314,57 @@ VaapiJpegBackend::VaapiJpegBackend()
   : initialised(false), drmFd(-1), dpy(nullptr),
     quality(92), subsampling(subsampleNone)
 {
-  // Prefer a render node (headless friendly).
-  const char* nodes[] = { "/dev/dri/renderD128", "/dev/dri/renderD129",
-                          "/dev/dri/card0" };
-  for (const char* node : nodes) {
-    drmFd = open(node, O_RDWR | O_CLOEXEC);
-    if (drmFd >= 0)
-      break;
-  }
-  if (drmFd < 0) {
-    vlog.info("Could not open a DRM render node for VA-API");
-    return;
+  // Enumerate all DRI render nodes and pick the first that supports
+  // VA-API JPEG encode.  Render nodes are preferred over card nodes
+  // (headless-friendly, no display manager required).
+  glob_t gl = {};
+  glob("/dev/dri/renderD*", 0, nullptr, &gl);
+  glob("/dev/dri/card*",    GLOB_APPEND, nullptr, &gl);
+
+  for (size_t i = 0; i < gl.gl_pathc; i++) {
+    const char* node = gl.gl_pathv[i];
+    int fd = open(node, O_RDWR | O_CLOEXEC);
+    if (fd < 0)
+      continue;
+
+    VADisplay d = vaGetDisplayDRM(fd);
+    if (!d) { close(fd); continue; }
+
+    int major = 0, minor = 0;
+    if (vaInitialize(d, &major, &minor) != VA_STATUS_SUCCESS) {
+      vaTerminate(d); close(fd); continue;
+    }
+
+    // Check for JPEG baseline encode entrypoint on this device.
+    int maxEp = vaMaxNumEntrypoints(d);
+    std::vector<VAEntrypoint> eps(maxEp);
+    int nEp = 0;
+    bool haveJpegEnc = false;
+    if (vaQueryConfigEntrypoints(d, VAProfileJPEGBaseline, eps.data(), &nEp)
+          == VA_STATUS_SUCCESS) {
+      for (int j = 0; j < nEp; j++)
+        if (eps[j] == VAEntrypointEncPicture)
+          haveJpegEnc = true;
+    }
+
+    if (!haveJpegEnc) {
+      vlog.debug("%s: no JPEG encode entrypoint, skipping", node);
+      vaTerminate(d); close(fd); continue;
+    }
+
+    // This node works — keep it.
+    drmFd = fd;
+    dpy = d;
+    initialised = true;
+    vlog.info("VA-API JPEG backend initialised on %s (%s, libva %d.%d)",
+              node, vaQueryVendorString(d), major, minor);
+    break;
   }
 
-  dpy = vaGetDisplayDRM(drmFd);
-  if (!dpy) {
-    vlog.error("vaGetDisplayDRM() failed");
-    teardown();
-    return;
-  }
+  globfree(&gl);
 
-  int major = 0, minor = 0;
-  if (vaInitialize(dpy, &major, &minor) != VA_STATUS_SUCCESS) {
-    vlog.info("vaInitialize() failed");
-    teardown();
-    return;
-  }
-
-  // Confirm the driver exposes a JPEG baseline encode entrypoint.
-  int maxEp = vaMaxNumEntrypoints(dpy);
-  std::vector<VAEntrypoint> eps(maxEp);
-  int nEp = 0;
-  bool haveJpegEnc = false;
-  if (vaQueryConfigEntrypoints(dpy, VAProfileJPEGBaseline, eps.data(), &nEp)
-        == VA_STATUS_SUCCESS) {
-    for (int i = 0; i < nEp; i++)
-      if (eps[i] == VAEntrypointEncPicture)
-        haveJpegEnc = true;
-  }
-  if (!haveJpegEnc) {
-    vlog.info("VA-API driver has no JPEG encode entrypoint "
-              "(VAProfileJPEGBaseline/VAEntrypointEncPicture)");
-    teardown();
-    return;
-  }
-
-  initialised = true;
-  vlog.info("VA-API JPEG backend initialised (%s, libva %d.%d)",
-            vaQueryVendorString(dpy), major, minor);
+  if (!initialised)
+    vlog.info("No VA-API device found with JPEG encode support");
 }
 
 VaapiJpegBackend::~VaapiJpegBackend()
@@ -638,13 +639,93 @@ bool VaapiJpegBackend::encodeOne(const JpegBatchItem& it,
 } // anonymous namespace
 
 namespace rfb {
-  std::unique_ptr<JpegGpuBackend> createVaapiJpegBackend()
-  {
-    std::unique_ptr<VaapiJpegBackend> backend(new VaapiJpegBackend());
-    if (!backend->available())
-      return nullptr;
-    return backend;
+
+std::unique_ptr<JpegGpuBackend> createVaapiJpegBackend()
+{
+  std::unique_ptr<VaapiJpegBackend> backend(new VaapiJpegBackend());
+  if (!backend->available())
+    return nullptr;
+  return backend;
+}
+
+void vaapiLogCapabilities()
+{
+  static core::LogWriter vlog("VaapiProbe");
+
+  struct ProfileInfo { VAProfile profile; const char* name; };
+  static const ProfileInfo probeProfiles[] = {
+    { VAProfileJPEGBaseline, "JPEG"       },
+    { VAProfileH264Main,     "H.264/AVC"  },
+    { VAProfileH264High,     "H.264/AVC"  },
+    { VAProfileHEVCMain,     "HEVC/H.265" },
+    { VAProfileHEVCMain10,   "HEVC/H.265" },
+    { VAProfileVP9Profile0,  "VP9"        },
+    { VAProfileAV1Profile0,  "AV1"        },
+    { VAProfileAV1Profile1,  "AV1"        },
+  };
+
+  glob_t gl = {};
+  glob("/dev/dri/renderD*", 0, nullptr, &gl);
+  glob("/dev/dri/card*",    GLOB_APPEND, nullptr, &gl);
+
+  if (gl.gl_pathc == 0) {
+    vlog.info("No DRI render nodes found");
+    globfree(&gl);
+    return;
   }
+
+  for (size_t i = 0; i < gl.gl_pathc; i++) {
+    const char* node = gl.gl_pathv[i];
+    int fd = open(node, O_RDWR | O_CLOEXEC);
+    if (fd < 0) continue;
+
+    VADisplay d = vaGetDisplayDRM(fd);
+    if (!d) { close(fd); continue; }
+
+    int major = 0, minor = 0;
+    if (vaInitialize(d, &major, &minor) != VA_STATUS_SUCCESS) {
+      vaTerminate(d); close(fd); continue;
+    }
+
+    int maxEp = vaMaxNumEntrypoints(d);
+    std::vector<VAEntrypoint> eps(maxEp);
+
+    // Collect encode-capable profile families, deduplicating by name.
+    std::string codecs;
+    const char* lastAdded = nullptr;
+    for (const auto& pi : probeProfiles) {
+      int nEp = 0;
+      if (vaQueryConfigEntrypoints(d, pi.profile, eps.data(), &nEp)
+            != VA_STATUS_SUCCESS)
+        continue;
+      for (int j = 0; j < nEp; j++) {
+        if (eps[j] == VAEntrypointEncSlice   ||
+            eps[j] == VAEntrypointEncSliceLP ||
+            eps[j] == VAEntrypointEncPicture) {
+          if (!lastAdded || strcmp(pi.name, lastAdded) != 0) {
+            if (!codecs.empty()) codecs += ", ";
+            codecs += pi.name;
+            lastAdded = pi.name;
+          }
+          break;
+        }
+      }
+    }
+
+    if (codecs.empty())
+      vlog.info("%s: %s — no video encode support",
+                node, vaQueryVendorString(d));
+    else
+      vlog.info("%s: %s — encode: %s",
+                node, vaQueryVendorString(d), codecs.c_str());
+
+    vaTerminate(d);
+    close(fd);
+  }
+
+  globfree(&gl);
+}
+
 }
 
 #endif // HAVE_VAAPI

@@ -53,6 +53,7 @@
 #include <rfb/ZRLEEncoder.h>
 #include <rfb/TightEncoder.h>
 #include <rfb/TightJPEGEncoder.h>
+#include <rfb/VaapiJpegBackend.h>
 
 using namespace rfb;
 
@@ -206,6 +207,8 @@ EncodeManager::EncodeManager(SConnection* conn_)
   }
   if (nThreads < 1)
     nThreads = 1;
+
+  vaapiLogCapabilities();
 
   if (nThreads > 1) {
     vlog.info("Using %d threads for encoding", nThreads);
