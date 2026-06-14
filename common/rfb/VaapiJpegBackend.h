@@ -35,4 +35,11 @@
 
 // The factory createVaapiJpegBackend() is declared in JpegGpuBackend.h.
 
+namespace rfb {
+  // Enumerate all DRI render nodes, probe VA-API on each, and log every
+  // encode-capable profile found.  Safe to call at any time; performs no
+  // persistent allocation.  No-op when built without ENABLE_VAAPI.
+  void vaapiLogCapabilities();
+}
+
 #endif
