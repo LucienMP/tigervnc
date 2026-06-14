@@ -35,6 +35,7 @@ add_library(rfb STATIC
   PixelFormat.cxx
   PixelFormatSSSE3.cxx
   PixelFormatAVX2.cxx
+  EncodeManagerSIMD.cxx
   RREEncoder.cxx
   RREDecoder.cxx
   RawDecoder.cxx
@@ -69,6 +70,8 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   set_source_files_properties(PixelFormatSSSE3.cxx
     PROPERTIES COMPILE_FLAGS "-msse4.1")
   set_source_files_properties(PixelFormatAVX2.cxx
+    PROPERTIES COMPILE_FLAGS "-mavx2")
+  set_source_files_properties(EncodeManagerSIMD.cxx
     PROPERTIES COMPILE_FLAGS "-mavx2")
 endif()
 
