@@ -60,6 +60,8 @@
 #include <FL/Fl_PNG_Image.H>
 #include <FL/Fl_Sys_Menu_Bar.H>
 #include <FL/fl_ask.H>
+// fl_open_display() lives here in FLTK 1.4 (was pulled in transitively in 1.3)
+#include <FL/platform.H>
 
 #include "fltk/theme.h"
 #include "fltk/util.h"

@@ -23,6 +23,9 @@ void enable_touch();
 void disable_touch();
 
 #if !defined(WIN32) && !defined(__APPLE__)
+// For the Xlib Window type. FLTK 1.4 no longer pulls this in transitively
+// via its public headers (1.3 did), so declare the dependency explicitly.
+#include <X11/X.h>
 bool x11_grab_pointer(Window window);
 void x11_ungrab_pointer(Window window);
 #endif
