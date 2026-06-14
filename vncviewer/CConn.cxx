@@ -841,6 +841,15 @@ void CConn::framebufferUpdateStart()
 {
   CConnection::framebufferUpdateStart();
 
+  // Make sure the X server has finished reading our framebuffer for the
+  // previous update before this update's decoders start writing into it
+  // again. With MIT-SHM this gates on the asynchronous ShmCompletion event
+  // (usually already delivered, so free); otherwise it is a no-op.
+  PlatformPixelBuffer* fb =
+    static_cast<PlatformPixelBuffer*>(getFramebuffer());
+  if (fb)
+    fb->waitForUpdate();
+
   // For bandwidth estimate
   gettimeofday(&updateStartTime, nullptr);
   updateStartPos = sock->inStream().pos();
