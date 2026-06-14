@@ -27,6 +27,7 @@
 #include <FL/Fl_Window.H>
 #include <FL/fl_draw.H>
 #include <FL/x.H>
+#include <FL/platform.H>
 
 #include <core/string.h>
 #include <core/time.h>
@@ -378,6 +379,10 @@ static void dotest(TestWindow* win)
 int main(int /*argc*/, char** /*argv*/)
 {
   TestWindow* win;
+
+  // FLTK 1.4 no longer opens the X display implicitly; the PixelBuffer
+  // Surfaces need fl_display before any window is shown.
+  fl_open_display();
 
   fprintf(stderr, "Full window update:\n\n");
   win = new TestWindow();
