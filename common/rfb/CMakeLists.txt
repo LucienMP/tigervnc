@@ -31,6 +31,8 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     PROPERTIES COMPILE_FLAGS "-msse4.1")
   set_source_files_properties(PixelFormatAVX2.cxx
     PROPERTIES COMPILE_FLAGS "-mavx2")
+  set_source_files_properties(EncodeManagerSIMD.cxx
+    PROPERTIES COMPILE_FLAGS "-mavx2")
 endif()
 
 target_include_directories(rfb PUBLIC ${CMAKE_SOURCE_DIR}/common)
@@ -41,6 +43,7 @@ target_link_libraries(rfb ${JPEG_LIBRARIES})
 add_library(rfbserver STATIC
   ClientParams.cxx
   EncodeManager.cxx
+  EncodeManagerSIMD.cxx
   Encoder.cxx
   HextileEncoder.cxx
   JPEGEncoder.cxx

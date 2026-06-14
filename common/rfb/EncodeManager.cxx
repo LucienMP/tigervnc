@@ -55,6 +55,7 @@
 #include <rfb/TightEncoder.h>
 #include <rfb/TightJPEGEncoder.h>
 #include <rfb/VaapiJpegBackend.h>
+#include <rfb/EncodeManagerSIMD.h>
 
 using namespace rfb;
 
@@ -1451,6 +1452,12 @@ inline bool EncodeManager::checkSolidTile(int width, int height,
                                           const T* buffer, int stride,
                                           const T colourValue)
 {
+  // 32bpp is by far the common case (depth-24 desktops); accelerate it.
+  static const bool have_avx2 = __builtin_cpu_supports("avx2");
+  if (sizeof(T) == 4 && have_avx2)
+    return avx2_checkSolid32((const uint32_t*)buffer, width, height,
+                             stride, (uint32_t)colourValue);
+
   int pad;
 
   pad = stride - width;
@@ -1473,7 +1480,12 @@ inline bool EncodeManager::analyseRect(int width, int height,
                                        const T* buffer, int stride,
                                        struct RectInfo *info, int maxColours)
 {
-  int pad;
+  // 32bpp is the common case; use AVX2 to skip through runs of one colour,
+  // which is exactly where this loop spends its time (large solid / few-
+  // colour regions). The scalar path below is the fallback for other depths
+  // and non-AVX2 CPUs. Both produce byte-identical palette and run counts.
+  static const bool have_avx2 = __builtin_cpu_supports("avx2");
+  const bool useSimd = (sizeof(T) == 4) && have_avx2;
 
   T colour;
   int count;
@@ -1481,15 +1493,29 @@ inline bool EncodeManager::analyseRect(int width, int height,
   info->rleRuns = 0;
   info->palette.clear();
 
-  pad = stride - width;
-
   // For efficiency, we only update the palette on changes in colour
   colour = buffer[0];
   count = 0;
   while (height--) {
-    int w_ = width;
-    while (w_--) {
-      if (*buffer != colour) {
+    const T* rowEnd = buffer + width;
+    while (buffer < rowEnd) {
+      int avail = (int)(rowEnd - buffer);
+      int run;
+
+      if (useSimd) {
+        run = avx2_runLength32((const uint32_t*)buffer, avail, (uint32_t)colour);
+      } else {
+        run = 0;
+        while (run < avail && buffer[run] == colour)
+          run++;
+      }
+
+      buffer += run;
+      count += run;
+
+      if (buffer < rowEnd) {
+        // The next pixel differs from the current run colour: close the run
+        // and start a new one (counted on the following iteration).
         if (!info->palette.insert(colour, count))
           return false;
         if (info->palette.size() > maxColours)
@@ -1501,10 +1527,8 @@ inline bool EncodeManager::analyseRect(int width, int height,
         colour = *buffer;
         count = 0;
       }
-      buffer++;
-      count++;
     }
-    buffer += pad;
+    buffer += stride - width;
   }
 
   // Make sure the final pixels also get counted
