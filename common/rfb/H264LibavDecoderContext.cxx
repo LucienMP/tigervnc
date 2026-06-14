@@ -71,6 +71,17 @@ H264LibavDecoderContext::H264LibavDecoderContext(const core::Rect& r)
     throw std::runtime_error("Could not allocate video frame");
   }
 
+  // Enable multi-threaded decoding. We deliberately use SLICE threading
+  // only, never FRAME threading: frame threading pipelines output and
+  // delays each decoded frame by (thread_count - 1) frames, which would
+  // add input-to-display latency on an interactive remote desktop (and
+  // our decode loop treats the resulting EAGAIN as "no frame yet"). Slice
+  // threading parallelises work within a single frame with no added
+  // latency, provided the stream is encoded with multiple slices.
+  avctx->thread_count = 0;            // 0 = auto (one thread per CPU core)
+  avctx->thread_type = FF_THREAD_SLICE;
+  avctx->flags |= AV_CODEC_FLAG_LOW_DELAY;
+
   if (avcodec_open2(avctx, codec, nullptr) < 0)
   {
     av_parser_close(parser);
@@ -95,7 +106,12 @@ H264LibavDecoderContext::~H264LibavDecoderContext()
 // Also avcodec requires a right padded buffer
 uint8_t* H264LibavDecoderContext::makeH264WorkBuffer(const uint8_t* buffer, uint32_t len)
 {
-  uint32_t reserve_len = len + len % AV_INPUT_BUFFER_PADDING_SIZE;
+  // libav requires AV_INPUT_BUFFER_PADDING_SIZE zero-bytes after the input
+  // so its optimised bitstream readers may over-read safely. The previous
+  // expression (len % AV_INPUT_BUFFER_PADDING_SIZE) added *no* padding
+  // whenever len was a multiple of the padding size, allowing the decoder
+  // to over-read past the allocation. Always reserve a full padding block.
+  uint32_t reserve_len = len + AV_INPUT_BUFFER_PADDING_SIZE;
 
   if (!h264WorkBuffer || reserve_len > h264WorkBufferLength)
   {
