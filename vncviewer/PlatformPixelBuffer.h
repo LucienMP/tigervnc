@@ -44,6 +44,12 @@ public:
 
   core::Rect getDamage(void);
 
+  // Block until the X server has finished reading our shared-memory image
+  // for any outstanding XShmPutImage, so the buffer can be safely
+  // overwritten by the next frame's decode. No-op when not using MIT-SHM
+  // (i.e. on Windows/macOS, or remote X11 / plain XImage).
+  void waitForUpdate(void);
+
   using rfb::FullFramePixelBuffer::width;
   using rfb::FullFramePixelBuffer::height;
 
@@ -54,10 +60,20 @@ protected:
 #if !defined(WIN32) && !defined(__APPLE__)
 protected:
   bool setupShm(int width, int height);
+  // FLTK system handler: clears one outstanding put when its ShmCompletion
+  // event arrives. Registered once for the process; dispatches to the
+  // currently-active buffer.
+  static int shmCompletionHandler(void* event, void* data);
 
 protected:
   XShmSegmentInfo *shminfo;
   XImage *xim;
+  // MIT-SHM asynchronous completion tracking.
+  int shmCompletionEventType;   // X event type for ShmCompletion
+  int pendingPuts;              // XShmPutImage requests not yet confirmed done
+
+  static PlatformPixelBuffer* shmActiveBuffer;
+  static bool shmHandlerRegistered;
 #endif
 };
 
