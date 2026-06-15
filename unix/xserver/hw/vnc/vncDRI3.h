@@ -36,6 +36,15 @@ Bool vncDRI3SyncPixmapFromGPU(PixmapPtr pixmap);
 Bool vncDRI3SyncDrawableToGPU(DrawablePtr drawable);
 Bool vncDRI3SyncDrawableFromGPU(DrawablePtr drawable);
 
+/* Region-limited variants: only synchronise the given rectangle (in drawable
+ * coordinates) between the CPU pixmap and its GPU buffer, instead of the whole
+ * pixmap. The rectangle must cover everything the operation touches; it is
+ * clamped to the buffer, so an over-estimate is safe (just less of a saving). */
+Bool vncDRI3SyncDrawableRegionToGPU(DrawablePtr drawable,
+                                    int x, int y, int w, int h);
+Bool vncDRI3SyncDrawableRegionFromGPU(DrawablePtr drawable,
+                                      int x, int y, int w, int h);
+
 Bool vncDRI3DrawInit(ScreenPtr screen);
 
 #endif

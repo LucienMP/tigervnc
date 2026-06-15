@@ -415,6 +415,150 @@ Bool vncDRI3SyncDrawableFromGPU(DrawablePtr drawable)
   return vncDRI3SyncPixmapFromGPU(pixmap);
 }
 
+#ifdef HAVE_GBM
+/* Synchronise only the rectangle [x,y,w,h] (in pixmap coordinates) between the
+ * CPU pixmap and its GPU buffer. The rectangle is clamped to the buffer, so an
+ * over-estimate is safe. toGPU selects the copy direction. */
+static Bool vncDRI3SyncPixmapRegion(PixmapPtr pixmap,
+                                    int x, int y, int w, int h,
+                                    Bool toGPU)
+{
+  vncDRI3PixmapPrivatePtr pixmapPriv = vncDRI3PixmapPrivate(pixmap);
+
+  int boW, boH;
+
+  FbBits *bo_data;
+  uint32_t bo_stride;
+  void *map_data;
+  uint32_t bo_bpp;
+
+  FbBits *pixmap_data;
+  int pixmap_stride;
+  int pixmap_bpp;
+
+  pixman_bool_t ret;
+
+  if (pixmapPriv->bo == NULL)
+    return TRUE;
+
+  boW = gbm_bo_get_width(pixmapPriv->bo);
+  boH = gbm_bo_get_height(pixmapPriv->bo);
+
+  /* Clamp to the buffer. Over-estimates only cost a little extra copying. */
+  if (x < 0) { w += x; x = 0; }
+  if (y < 0) { h += y; y = 0; }
+  if (x >= boW || y >= boH)
+    return TRUE;
+  if (x + w > boW) w = boW - x;
+  if (y + h > boH) h = boH - y;
+  if (w <= 0 || h <= 0)
+    return TRUE;
+
+  map_data = NULL;
+  bo_data = gbm_bo_map(pixmapPriv->bo, x, y, w, h,
+                       toGPU ? GBM_BO_TRANSFER_WRITE : GBM_BO_TRANSFER_READ,
+                       &bo_stride, &map_data);
+  if (bo_data == NULL) {
+    ErrorF("Could not map GPU buffer region: %s\n", strerror(errno));
+    return FALSE;
+  }
+
+  bo_bpp = gbm_bo_get_bpp(pixmapPriv->bo);
+  assert(bo_bpp == sizeof(FbBits)*8);
+  assert((bo_stride % (bo_bpp/8)) == 0);
+
+  fbGetPixmapBitsData(pixmap, pixmap_data, pixmap_stride, pixmap_bpp);
+  assert(pixmap_data != NULL);
+  assert(pixmap_bpp == sizeof(FbBits)*8);
+  assert(bo_bpp == pixmap_bpp);
+
+  /* gbm_bo_map returns a pointer to the (x,y) origin of the mapped region, so
+   * the bo side is indexed at (0,0) and the full pixmap at (x,y). */
+  if (toGPU)
+    ret = pixman_blt((uint32_t*)pixmap_data, (uint32_t*)bo_data,
+                     pixmap_stride, bo_stride / (bo_bpp/8),
+                     pixmap_bpp, bo_bpp, x, y, 0, 0, w, h);
+  else
+    ret = pixman_blt((uint32_t*)bo_data, (uint32_t*)pixmap_data,
+                     bo_stride / (bo_bpp/8), pixmap_stride,
+                     bo_bpp, pixmap_bpp, 0, 0, x, y, w, h);
+
+  if (!ret) {
+    /* Slow path. fbBlt widths/offsets are in bits; bias the pixmap base by
+     * the row and pass the column offset in bits. */
+    if (toGPU)
+      fbBlt(pixmap_data + (size_t)y * pixmap_stride, pixmap_stride,
+            x * bo_bpp,
+            bo_data, bo_stride / (bo_bpp/8), 0,
+            w * bo_bpp, h, GXcopy, FB_ALLONES, bo_bpp, FALSE, FALSE);
+    else
+      fbBlt(bo_data, bo_stride / (bo_bpp/8), 0,
+            pixmap_data + (size_t)y * pixmap_stride, pixmap_stride,
+            x * bo_bpp,
+            w * bo_bpp, h, GXcopy, FB_ALLONES, bo_bpp, FALSE, FALSE);
+  }
+
+  gbm_bo_unmap(pixmapPriv->bo, map_data);
+
+  return TRUE;
+}
+
+/* True when drawable coordinates map to pixmap coordinates simply by adding
+ * the drawable origin: a pixmap drawable, or a window backed directly by the
+ * screen pixmap. Redirected (composited) windows use a window-local pixmap
+ * whose mapping we don't compute here, so they take the whole-pixmap path. */
+static Bool vncDRI3RegionMappable(DrawablePtr drawable, PixmapPtr pixmap)
+{
+  ScreenPtr screen = drawable->pScreen;
+  return (drawable->type == DRAWABLE_PIXMAP) ||
+         (pixmap == screen->GetScreenPixmap(screen));
+}
+#endif
+
+Bool vncDRI3SyncDrawableRegionToGPU(DrawablePtr drawable,
+                                    int x, int y, int w, int h)
+{
+#ifdef HAVE_GBM
+  PixmapPtr pixmap;
+  int xoff, yoff;
+
+  fbGetDrawablePixmap(drawable, pixmap, xoff, yoff);
+  (void)xoff;
+  (void)yoff;
+
+  if (!vncDRI3RegionMappable(drawable, pixmap))
+    return vncDRI3SyncPixmapToGPU(pixmap);
+
+  return vncDRI3SyncPixmapRegion(pixmap, x + drawable->x, y + drawable->y,
+                                 w, h, TRUE);
+#else
+  (void)drawable; (void)x; (void)y; (void)w; (void)h;
+  return TRUE;
+#endif
+}
+
+Bool vncDRI3SyncDrawableRegionFromGPU(DrawablePtr drawable,
+                                      int x, int y, int w, int h)
+{
+#ifdef HAVE_GBM
+  PixmapPtr pixmap;
+  int xoff, yoff;
+
+  fbGetDrawablePixmap(drawable, pixmap, xoff, yoff);
+  (void)xoff;
+  (void)yoff;
+
+  if (!vncDRI3RegionMappable(drawable, pixmap))
+    return vncDRI3SyncPixmapFromGPU(pixmap);
+
+  return vncDRI3SyncPixmapRegion(pixmap, x + drawable->x, y + drawable->y,
+                                 w, h, FALSE);
+#else
+  (void)drawable; (void)x; (void)y; (void)w; (void)h;
+  return TRUE;
+#endif
+}
+
 static const dri3_screen_info_rec vncDRI3ScreenInfo = {
   .version = 1,
 

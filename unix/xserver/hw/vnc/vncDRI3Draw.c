@@ -208,8 +208,8 @@ static void vncDRI3PutImage(DrawablePtr drawable, GCPtr gc, int depth,
 {
   vncDRI3GCPrivatePtr gcPriv = vncDRI3GCPrivate(gc);
 
-  /* FIXME: Compute what we need to sync */
-  vncDRI3SyncDrawableFromGPU(drawable);
+  /* PutImage writes exactly [x,y,w,h]. */
+  vncDRI3SyncDrawableRegionFromGPU(drawable, x, y, w, h);
 
   unwrap(gcPriv, gc, funcs);
   unwrap(gcPriv, gc, ops);
@@ -217,7 +217,7 @@ static void vncDRI3PutImage(DrawablePtr drawable, GCPtr gc, int depth,
   wrap(gcPriv, gc, ops, &vncDRI3GCOps);
   wrap(gcPriv, gc, funcs, &vncDRI3GCFuncs);
 
-  vncDRI3SyncDrawableToGPU(drawable);
+  vncDRI3SyncDrawableRegionToGPU(drawable, x, y, w, h);
 }
 
 static RegionPtr vncDRI3CopyArea(DrawablePtr src, DrawablePtr dst,
@@ -227,8 +227,9 @@ static RegionPtr vncDRI3CopyArea(DrawablePtr src, DrawablePtr dst,
   vncDRI3GCPrivatePtr gcPriv = vncDRI3GCPrivate(gc);
   RegionPtr ret;
 
-  /* FIXME: Compute what we need to sync */
-  vncDRI3SyncDrawableFromGPU(dst);
+  /* CopyArea writes the destination rectangle [dstx,dsty,w,h]. The source is
+   * brought in from the GPU separately via the SourceValidate wrapper. */
+  vncDRI3SyncDrawableRegionFromGPU(dst, dstx, dsty, w, h);
 
   unwrap(gcPriv, gc, funcs);
   unwrap(gcPriv, gc, ops);
@@ -236,7 +237,7 @@ static RegionPtr vncDRI3CopyArea(DrawablePtr src, DrawablePtr dst,
   wrap(gcPriv, gc, ops, &vncDRI3GCOps);
   wrap(gcPriv, gc, funcs, &vncDRI3GCFuncs);
 
-  vncDRI3SyncDrawableToGPU(dst);
+  vncDRI3SyncDrawableRegionToGPU(dst, dstx, dsty, w, h);
 
   return ret;
 }
@@ -249,8 +250,8 @@ static RegionPtr vncDRI3CopyPlane(DrawablePtr src, DrawablePtr dst,
   vncDRI3GCPrivatePtr gcPriv = vncDRI3GCPrivate(gc);
   RegionPtr ret;
 
-  /* FIXME: Compute what we need to sync */
-  vncDRI3SyncDrawableFromGPU(dst);
+  /* CopyPlane writes the destination rectangle [dstx,dsty,w,h]. */
+  vncDRI3SyncDrawableRegionFromGPU(dst, dstx, dsty, w, h);
 
   unwrap(gcPriv, gc, funcs);
   unwrap(gcPriv, gc, ops);
@@ -258,7 +259,7 @@ static RegionPtr vncDRI3CopyPlane(DrawablePtr src, DrawablePtr dst,
   wrap(gcPriv, gc, ops, &vncDRI3GCOps);
   wrap(gcPriv, gc, funcs, &vncDRI3GCFuncs);
 
-  vncDRI3SyncDrawableToGPU(dst);
+  vncDRI3SyncDrawableRegionToGPU(dst, dstx, dsty, w, h);
 
   return ret;
 }
@@ -370,9 +371,23 @@ static void vncDRI3PolyFillRect(DrawablePtr drawable, GCPtr gc,
                                 int nrects, xRectangle *rects)
 {
   vncDRI3GCPrivatePtr gcPriv = vncDRI3GCPrivate(gc);
+  int minx = 0, miny = 0, maxx = 0, maxy = 0;
+  int i;
 
-  /* FIXME: Compute what we need to sync */
-  vncDRI3SyncDrawableFromGPU(drawable);
+  /* Bounding box of all the rectangles. This is an upper bound on what gets
+   * written (the GC clip only shrinks it), so syncing the box is safe. */
+  for (i = 0; i < nrects; i++) {
+    int rx = rects[i].x, ry = rects[i].y;
+    int rr = rx + (int)rects[i].width, rb = ry + (int)rects[i].height;
+    if (i == 0 || rx < minx) minx = rx;
+    if (i == 0 || ry < miny) miny = ry;
+    if (i == 0 || rr > maxx) maxx = rr;
+    if (i == 0 || rb > maxy) maxy = rb;
+  }
+
+  if (nrects > 0)
+    vncDRI3SyncDrawableRegionFromGPU(drawable, minx, miny,
+                                     maxx - minx, maxy - miny);
 
   unwrap(gcPriv, gc, funcs);
   unwrap(gcPriv, gc, ops);
@@ -380,7 +395,9 @@ static void vncDRI3PolyFillRect(DrawablePtr drawable, GCPtr gc,
   wrap(gcPriv, gc, ops, &vncDRI3GCOps);
   wrap(gcPriv, gc, funcs, &vncDRI3GCFuncs);
 
-  vncDRI3SyncDrawableToGPU(drawable);
+  if (nrects > 0)
+    vncDRI3SyncDrawableRegionToGPU(drawable, minx, miny,
+                                   maxx - minx, maxy - miny);
 }
 
 static void vncDRI3PolyFillArc(DrawablePtr drawable, GCPtr gc,
