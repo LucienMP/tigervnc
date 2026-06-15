@@ -104,6 +104,14 @@ if(ENABLE_H264)
                                ${SWSCALE_INCLUDE_DIRS})
     target_link_libraries(rfbclient ${AVCODEC_LIBRARIES}
                           ${AVUTIL_LIBRARIES} ${SWSCALE_LIBRARIES})
+    # Server-side H.264 encoder shares the libav dependency.
+    target_sources(rfbserver PRIVATE H264Encoder.cxx)
+    target_include_directories(rfbserver SYSTEM PUBLIC
+                               ${AVCODEC_INCLUDE_DIRS}
+                               ${AVUTIL_INCLUDE_DIRS}
+                               ${SWSCALE_INCLUDE_DIRS})
+    target_link_libraries(rfbserver ${AVCODEC_LIBRARIES}
+                          ${AVUTIL_LIBRARIES} ${SWSCALE_LIBRARIES})
   endif()
   if(WIN32)
     target_sources(rfbclient PRIVATE H264WinDecoderContext.cxx)

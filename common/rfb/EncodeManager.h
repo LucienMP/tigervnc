@@ -94,6 +94,15 @@ namespace rfb {
 
     void writeSubRect(const core::Rect& rect, const PixelBuffer* pb);
 
+    // Whole-framebuffer H.264 video path, used when the client prefers
+    // H.264. Returns true if it handled the update (so the normal per-rect
+    // path should be skipped).
+    bool writeH264Update(const core::Region& changed,
+                         const core::Region& copied,
+                         const core::Region& cursorRegion,
+                         const PixelBuffer* pb,
+                         const RenderedCursor* renderedCursor);
+
     // Parallel encoding support. A WorkerContext holds a private set of
     // encoders and scratch pixel buffers so that a worker thread can
     // encode a sub-rectangle completely independently of other threads.
@@ -154,6 +163,10 @@ namespace rfb {
     std::vector<Encoder*> encoders;
     std::vector<int> activeEncoders;
 
+    // Persistent per-connection H.264 video encoder (null unless built with
+    // libav). Holds state across frames so updates become P-frames.
+    class H264Encoder* h264Encoder;
+
     core::Region lossyRegion;
     core::Region recentlyChangedRegion;
     core::Region pendingRefreshRegion;
@@ -170,6 +183,7 @@ namespace rfb {
 
     unsigned updates;
     EncoderStats copyStats;
+    EncoderStats h264Stats;
     StatsVector stats;
     int activeType;
     int beforeLength;
