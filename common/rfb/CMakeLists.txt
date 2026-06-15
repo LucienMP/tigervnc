@@ -86,7 +86,7 @@ target_link_libraries(rfb ${JPEG_LIBRARIES} ${PIXMAN_LIBRARIES})
 if(ENABLE_H264)
   target_sources(rfb PRIVATE H264Decoder.cxx H264DecoderContext.cxx)
   if (AVCODEC_FOUND AND AVUTIL_FOUND AND SWSCALE_FOUND)
-    target_sources(rfb PRIVATE H264LibavDecoderContext.cxx)
+    target_sources(rfb PRIVATE H264LibavDecoderContext.cxx H264Encoder.cxx)
     target_include_directories(rfb SYSTEM PUBLIC
                                ${AVCODEC_INCLUDE_DIRS}
                                ${AVUTIL_INCLUDE_DIRS}

@@ -55,6 +55,9 @@
 #include <rfb/TightJPEGEncoder.h>
 #include <rfb/VaapiJpegBackend.h>
 #include <rfb/EncodeManagerSIMD.h>
+#ifdef HAVE_LIBAV
+#include <rfb/H264Encoder.h>
+#endif
 
 using namespace rfb;
 
@@ -222,8 +225,14 @@ EncodeManager::EncodeManager(SConnection* conn_)
     }
   }
 
+  h264Encoder = nullptr;
+#ifdef HAVE_LIBAV
+  h264Encoder = new H264Encoder();
+#endif
+
   updates = 0;
   memset(&copyStats, 0, sizeof(copyStats));
+  memset(&h264Stats, 0, sizeof(h264Stats));
   stats.resize(encoderClassMax);
   for (iter = stats.begin();iter != stats.end();++iter) {
     StatsVector::value_type::iterator iter2;
@@ -236,6 +245,8 @@ EncodeManager::EncodeManager(SConnection* conn_)
 EncodeManager::~EncodeManager()
 {
   logStats();
+
+  delete h264Encoder;
 
   for (Encoder* encoder : encoders)
     delete encoder;
@@ -274,6 +285,24 @@ void EncodeManager::logStats()
     vlog.info("    %*s  %s (1:%g ratio)",
               (int)strlen("Copies"), "",
               core::iecPrefix(copyStats.bytes, "B").c_str(), ratio);
+  }
+
+  if (h264Stats.rects != 0) {
+    vlog.info("  %s:", "H.264");
+
+    rects += h264Stats.rects;
+    pixels += h264Stats.pixels;
+    bytes += h264Stats.bytes;
+    equivalent += h264Stats.equivalent;
+
+    ratio = (double)h264Stats.equivalent / h264Stats.bytes;
+
+    vlog.info("    %s: %s, %s", "Frames",
+              core::siPrefix(h264Stats.rects, "rects").c_str(),
+              core::siPrefix(h264Stats.pixels, "pixels").c_str());
+    vlog.info("    %*s  %s (1:%g ratio)",
+              (int)strlen("Frames"), "",
+              core::iecPrefix(h264Stats.bytes, "B").c_str(), ratio);
   }
 
   for (i = 0;i < stats.size();i++) {
@@ -326,6 +355,10 @@ bool EncodeManager::supported(int encoding)
   case encodingZRLE:
   case encodingTight:
     return true;
+#ifdef HAVE_LIBAV
+  case encodingH264:
+    return H264Encoder::isAvailable();
+#endif
   default:
     return false;
   }
@@ -423,6 +456,20 @@ void EncodeManager::doUpdate(bool allowLossy, const
       changed.assign_subtract(renderedCursor->getEffectiveRect());
     }
 
+#ifdef HAVE_LIBAV
+    // If the client prefers H.264, send the whole framebuffer as one
+    // persistent H.264 video stream instead of the per-rect analysis. Only
+    // for normal (lossy-allowed) updates, and only when the encoder is
+    // available and the pixel format is one it understands.
+    if (allowLossy && h264Encoder != nullptr && h264Encoder->isReady() &&
+        (conn->getPreferredEncoding() == encodingH264) &&
+        conn->client.supportsEncoding(encodingH264) &&
+        h264Encoder->supportsPixelFormat(pb->getPF())) {
+      if (writeH264Update(changed, copied, cursorRegion, pb, renderedCursor))
+        return;
+    }
+#endif
+
     if (conn->client.supportsEncoding(pseudoEncodingLastRect))
       nRects = 0xFFFF;
     else {
@@ -450,6 +497,59 @@ void EncodeManager::doUpdate(bool allowLossy, const
 
     conn->writer()->writeFramebufferUpdateEnd();
 }
+
+#ifdef HAVE_LIBAV
+bool EncodeManager::writeH264Update(const core::Region& changed,
+                                    const core::Region& copied,
+                                    const core::Region& cursorRegion,
+                                    const PixelBuffer* pb,
+                                    const RenderedCursor* renderedCursor)
+{
+  int nRects;
+  bool fbChanged;
+
+  // Encode a fresh H.264 frame whenever anything in the framebuffer moved.
+  // If only the cursor moved we send no framebuffer rect (the persistent
+  // video stream is unchanged), just the cursor.
+  fbChanged = !changed.is_empty() || !copied.is_empty();
+
+  if (conn->client.supportsEncoding(pseudoEncodingLastRect))
+    nRects = 0xFFFF;
+  else
+    nRects = (fbChanged ? 1 : 0) + computeNumRects(cursorRegion);
+
+  conn->writer()->writeFramebufferUpdateStart(nRects);
+
+  if (fbChanged) {
+    core::Rect fullRect = pb->getRect();
+
+    beforeLength = conn->getOutStream()->length();
+
+    // One full-screen H.264 rect. The encoder keeps its context across
+    // frames, so this is a P-frame referencing the previous one (or an IDR
+    // on the first frame / a resize).
+    conn->writer()->startRect(fullRect, encodingH264);
+    h264Encoder->writeRect(pb, conn->getOutStream());
+    conn->writer()->endRect();
+
+    // The whole frame is lossy; let the idle-refresh logic sharpen it once
+    // updates stop, exactly as it does for JPEG.
+    lossyRegion.assign_union(fullRect);
+    pendingRefreshRegion.assign_subtract(fullRect);
+
+    h264Stats.rects++;
+    h264Stats.pixels += fullRect.area();
+    h264Stats.equivalent += 12 + fullRect.area() * (conn->client.pf().bpp/8);
+    h264Stats.bytes += conn->getOutStream()->length() - beforeLength;
+  }
+
+  writeRects(cursorRegion, renderedCursor);
+
+  conn->writer()->writeFramebufferUpdateEnd();
+
+  return true;
+}
+#endif
 
 void EncodeManager::prepareEncoders(bool allowLossy)
 {
@@ -491,6 +591,22 @@ void EncodeManager::prepareEncoders(bool allowLossy)
   case encodingJPEG:
     fullColour = encoderJPEG;
     break;
+#ifdef HAVE_LIBAV
+  case encodingH264:
+    // The whole-frame H.264 video path is handled specially in doUpdate.
+    // These fall-back encoders are only used for rects still sent the normal
+    // way under an H.264 session — chiefly the cursor — and as a safety net
+    // if the H.264 path is ever skipped.
+    if (encoders[encoderJPEG]->isSupported())
+      fullColour = encoderJPEG;
+    else if (encoders[encoderTightJPEG]->isSupported())
+      fullColour = encoderTightJPEG;
+    else
+      fullColour = encoderTight;
+    indexed = indexedRLE = encoderTight;
+    bitmap = bitmapRLE = encoderTight;
+    break;
+#endif
   }
 
   // JPEG is the only encoder that can reduce things to grayscale
