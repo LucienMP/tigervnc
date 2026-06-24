@@ -13,27 +13,27 @@ Target platforms: **Linux Xvnc** (with DRI3/GBM), **x0vncserver**, and the
 
 ## Status summary
 
-| Phase | Component | Status |
-|---|---|---|
-| 1 | zlib-ng auto-detect | ✅ Done |
-| 2 | Multi-threaded encoding + `EncodeThreads` param | ✅ Done — parallel path fixed (2026-06-08) |
-| 5 | SIMD pixel conversion (SSSE3 + AVX2) | ✅ Done & measured |
-| 5b | `JpegGpuBackend` + nvJPEG + VA-API backends (scaffold) | ✅ Built — not wired |
-| 5b | Wire GPU JPEG into `EncodeManager` hot path | ❌ Not done |
-| 5c | AVX2 `checkSolidTile` / `analyseRect` (encode analysis) | ✅ Done & measured (2026-06-14) |
-| 3 | **Server-side H.264 encoder (libav, stock-viewer compatible)** | ✅ Done & validated (2026-06-16) |
-| 3b | Server-side AV1 encoder (VA-API / NVENC, custom protocol) | ❌ Not done — better ratio, needs custom client |
-| 4 | GPU readback (DRI3/GBM zero-copy) | ❌ Not done |
-| V1 | H.264 **decode**: slice threading + work-buffer padding fix | ✅ Done & measured (2026-06-14) |
-| V2 | Viewer async `XShmPutImage` (ShmCompletion events) | ✅ Done & measured (2026-06-15) |
-| V3 | AVX2 Tight 2-colour palette **decode** filter | ✅ Done & measured (2026-06-15) |
-| X1 | Batch GetImage (single rect, not per-scanline) | ✅ Done — shadow-FB path only |
-| X2 | DRI3 dirty-region-aware sync | ✅ Done (2026-06-16) |
-| X3 | PollingManager SIMD comparison (AVX2) | ✅ Done — measured 1.08× (glibc memcmp already AVX2) |
-| X4 | Activity-weighted poll scan order | ✅ Done |
-| X5 | DRM sync fences (async `gbm_bo_map`) | ❌ Not done |
-| X6 | MIT-SHM double-buffer (x0vncserver) | ❌ Not done |
-| X7 | Present extension + DRI3 flip (zero-copy GPU desktops) | ❌ Not done |
+| Phase | Component                                                      | Status                                              |
+| ----- | -------------------------------------------------------------- | --------------------------------------------------- |
+| 1     | zlib-ng auto-detect                                            | ✅ Done                                              |
+| 2     | Multi-threaded encoding + `EncodeThreads` param                | ✅ Done — parallel path fixed (2026-06-08)           |
+| 5     | SIMD pixel conversion (SSSE3 + AVX2)                           | ✅ Done & measured                                   |
+| 5b    | `JpegGpuBackend` + nvJPEG + VA-API backends (scaffold)         | ✅ Built — not wired                                 |
+| 5b    | Wire GPU JPEG into `EncodeManager` hot path                    | ❌ Not done                                          |
+| 5c    | AVX2 `checkSolidTile` / `analyseRect` (encode analysis)        | ✅ Done & measured (2026-06-14)                      |
+| 3     | **Server-side H.264 encoder (libav, stock-viewer compatible)** | ✅ Done & validated (2026-06-16)                     |
+| 3b    | Server-side AV1 encoder (VA-API / NVENC, custom protocol)      | ❌ Not done — better ratio, needs custom client      |
+| 4     | GPU readback (DRI3/GBM zero-copy)                              | ❌ Not done                                          |
+| V1    | H.264 **decode**: slice threading + work-buffer padding fix    | ✅ Done & measured (2026-06-14)                      |
+| V2    | Viewer async `XShmPutImage` (ShmCompletion events)             | ✅ Done & measured (2026-06-15)                      |
+| V3    | AVX2 Tight 2-colour palette **decode** filter                  | ✅ Done & measured (2026-06-15)                      |
+| X1    | Batch GetImage (single rect, not per-scanline)                 | ✅ Done — shadow-FB path only                        |
+| X2    | DRI3 dirty-region-aware sync                                   | ✅ Done (2026-06-16)                                 |
+| X3    | PollingManager SIMD comparison (AVX2)                          | ✅ Done — measured 1.08× (glibc memcmp already AVX2) |
+| X4    | Activity-weighted poll scan order                              | ✅ Done                                              |
+| X5    | DRM sync fences (async `gbm_bo_map`)                           | ❌ Not done                                          |
+| X6    | MIT-SHM double-buffer (x0vncserver)                            | ❌ Not done                                          |
+| X7    | Present extension + DRI3 flip (zero-copy GPU desktops)         | ❌ Not done                                          |
 
 > The 2026-06-14..16 pass implemented audit items #1 (→ V1), #3 (→ 5c),
 > #4 (→ V2), #7 (→ V3), #2 (→ Phase 3 / H.264) and #6 (→ X2). See
@@ -169,12 +169,12 @@ applied only under `CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"`.
 
 #### Measured results (i5-12400F, Fedora 44, build type RelWithDebInfo)
 
-| Operation | Before | After | Speedup |
-|---|---|---|---|
-| `bufferFromBuffer` bgr888→rgb888 (AVX2) | 397 Mpix/s | **1070 Mpix/s** | **2.7×** |
-| `bufferFromBuffer` LE↔BE endian swap (AVX2) | 400 Mpix/s | **1071 Mpix/s** | **2.7×** |
-| `rgbFromBuffer` BGRX→RGB24 (SSSE3) | 453 Mpix/s | **875 Mpix/s** | **1.9×** |
-| `bufferFromRGB` RGB24→BGRX (SSSE3) | 1128 Mpix/s | **1552 Mpix/s** | **1.4×** |
+| Operation                                   | Before      | After           | Speedup  |
+| ------------------------------------------- | ----------- | --------------- | -------- |
+| `bufferFromBuffer` bgr888→rgb888 (AVX2)     | 397 Mpix/s  | **1070 Mpix/s** | **2.7×** |
+| `bufferFromBuffer` LE↔BE endian swap (AVX2) | 400 Mpix/s  | **1071 Mpix/s** | **2.7×** |
+| `rgbFromBuffer` BGRX→RGB24 (SSSE3)          | 453 Mpix/s  | **875 Mpix/s**  | **1.9×** |
+| `bufferFromRGB` RGB24→BGRX (SSSE3)          | 1128 Mpix/s | **1552 Mpix/s** | **1.4×** |
 
 The 888→888 path now runs at memcpy speed (memcpy baseline: 1074 Mpix/s).
 Non-888 paths (rgb565, rgb232) are unchanged — they bypass the is888() fast
@@ -229,10 +229,10 @@ to "compare 32-bit pixels against a reference colour", which vectorises cleanly.
 New `-mavx2` TU, runtime-guarded by `__builtin_cpu_supports("avx2")`; other
 depths and non-AVX2 CPUs keep the scalar path.
 
-| Op | Scalar | SIMD | Speedup | Notes |
-|---|---|---|---|---|
+| Op                             | Scalar   | SIMD         | Speedup   | Notes                  |
+| ------------------------------ | -------- | ------------ | --------- | ---------------------- |
 | `checkSolid32` 1920×1080 solid | 0.863 ms | **0.418 ms** | **2.07×** | memory-bandwidth bound |
-| `runLength32` 1920-px run | — | — | **4.56×** | compute bound |
+| `runLength32` 1920-px run      | —        | —            | **4.56×** | compute bound          |
 
 **Correctness:** 40 000 randomized primitive trials + 60 000 `analyseRect`
 trials (solid / run / few-colour) vs. the original algorithm — identical return
@@ -381,12 +381,12 @@ The Windows viewer is built with **MinGW** (MSVC is hard-blocked in
 flags, and the AVX2 intrinsics all compile, exactly like the existing Phase-5
 SIMD that already ships on Windows.
 
-| Change | In the Windows viewer? | Why |
-|---|---|---|
-| **V3** Tight 2-colour SIMD | ✅ Yes | Shared `common/rfb` decode; MinGW = GCC, Windows x86 has AVX2 → runtime check passes. |
+| Change                                  | In the Windows viewer?           | Why                                                                                                                                                                                                                                                             |
+| --------------------------------------- | -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **V3** Tight 2-colour SIMD              | ✅ Yes                            | Shared `common/rfb` decode; MinGW = GCC, Windows x86 has AVX2 → runtime check passes.                                                                                                                                                                           |
 | **V1** H.264 decode threading + padding | ⚠️ Only if that build uses libav | `H264DecoderContext::createContext()` prefers `H264LibavDecoderContext` when `HAVE_LIBAV`, else the Media-Foundation `H264WinDecoderContext`. A Windows build **without** ffmpeg uses MF (different decoder) and gets neither fix; **with** libav it gets both. |
-| **V2** Async XShm / ShmCompletion | ❌ No | `#if !defined(WIN32)` — MIT-SHM/X11 only. `waitForUpdate()` is a no-op on Windows; the present path is `Surface_Win32` (untouched). A Win32/GDI equivalent would be a separate change. |
-| Phase 5c (encode SIMD) | n/a to viewer | Server-side; the Windows package is viewer-only and never encodes. |
+| **V2** Async XShm / ShmCompletion       | ❌ No                             | `#if !defined(WIN32)` — MIT-SHM/X11 only. `waitForUpdate()` is a no-op on Windows; the present path is `Surface_Win32` (untouched). A Win32/GDI equivalent would be a separate change.                                                                          |
+| Phase 5c (encode SIMD)                  | n/a to viewer                    | Server-side; the Windows package is viewer-only and never encodes.                                                                                                                                                                                              |
 
 The FLTK-1.4 build fixes (`<X11/X.h>` in `touch.h`, `<FL/platform.H>` in
 `vncviewer.cxx`) are X11-guarded or use the cross-platform FLTK header, so they
@@ -398,12 +398,12 @@ neither break nor change the Windows build.
 
 Tested via `vainfo` and live `ffmpeg` encode probes on 192.168.2.196:
 
-| Codec | VA-API encode | Status |
-|---|---|---|
-| JPEG / MJPEG | `VAEntrypointEncPicture` | ❌ Not present |
-| H.264 | `VAProfileH264*` | ❌ Not present |
-| HEVC | `VAProfileHEVC*` | ❌ Not present |
-| **AV1** | `VAProfileAV1Profile0: VAEntrypointEncSlice` | ✅ Works at 52× realtime |
+| Codec        | VA-API encode                                | Status                  |
+| ------------ | -------------------------------------------- | ----------------------- |
+| JPEG / MJPEG | `VAEntrypointEncPicture`                     | ❌ Not present           |
+| H.264        | `VAProfileH264*`                             | ❌ Not present           |
+| HEVC         | `VAProfileHEVC*`                             | ❌ Not present           |
+| **AV1**      | `VAProfileAV1Profile0: VAEntrypointEncSlice` | ✅ Works at 52× realtime |
 
 The only GPU encode path on this card is **AV1 via VA-API**. This changes
 Phase 3: target AV1 (not H.264), which also has better compression and is
@@ -415,15 +415,15 @@ supported by RTX 3080 via NVENC (`av1_nvenc`, Ampere+).
 
 ### X11 layer speedups (ordered by expected gain)
 
-| # | Item | Location | Expected gain |
-|---|---|---|---|
-| X1 | ✅ Batch GetImage — single rect, not per-scanline | `vncHooks.c:346` | Eliminates 1000+ X round-trips/frame |
-| X2 | ✅ DRI3 dirty-region-aware sync (bounded ops) | `vncDRI3.c`, `vncDRI3Draw.c` | Region vs whole-surface GPU↔CPU copy |
-| X3 | ✅ PollingManager SIMD comparison (AVX2) | `PollingManager.cxx:203-224` | 4–8× dirty-scan throughput |
-| X4 | Activity-weighted poll scan order | `PollingManager.cxx:43-48` | Halves latency for active windows |
-| X5 | DRM sync fences — async `gbm_bo_map` | `vncDRI3.c:297,358` | Overlaps encode with GPU readback |
-| X6 | MIT-SHM double-buffer (x0vncserver) | `Image.cxx:261` | Removes one capture/encode serialization point |
-| X7 | Present extension + DRI3 flip | `vncPresent.c:86` | True zero-copy for GL/Vulkan desktops |
+| #   | Item                                             | Location                     | Expected gain                                  |
+| --- | ------------------------------------------------ | ---------------------------- | ---------------------------------------------- |
+| X1  | ✅ Batch GetImage — single rect, not per-scanline | `vncHooks.c:346`             | Eliminates 1000+ X round-trips/frame           |
+| X2  | ✅ DRI3 dirty-region-aware sync (bounded ops)     | `vncDRI3.c`, `vncDRI3Draw.c` | Region vs whole-surface GPU↔CPU copy           |
+| X3  | ✅ PollingManager SIMD comparison (AVX2)          | `PollingManager.cxx:203-224` | 4–8× dirty-scan throughput                     |
+| X4  | Activity-weighted poll scan order                | `PollingManager.cxx:43-48`   | Halves latency for active windows              |
+| X5  | DRM sync fences — async `gbm_bo_map`             | `vncDRI3.c:297,358`          | Overlaps encode with GPU readback              |
+| X6  | MIT-SHM double-buffer (x0vncserver)              | `Image.cxx:261`              | Removes one capture/encode serialization point |
+| X7  | Present extension + DRI3 flip                    | `vncPresent.c:86`            | True zero-copy for GL/Vulkan desktops          |
 
 #### ~~X1 — Batch GetImage~~ — ✅ DONE (shadow-FB path)
 `vncGetScreenImage()` (called when Xvnc uses a shadow framebuffer, e.g. during
