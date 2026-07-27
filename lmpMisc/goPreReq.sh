@@ -95,6 +95,28 @@ PKGS=(
 
   # local test desktop + GPU/DRI3 test client
   openbox xterm glx-utils
+
+  # ── test suites ───────────────────────────────────────────────────────────
+  # gtest-devel gates tests/unit ENTIRELY. Without it CMake reports
+  # "Could NOT find GTest" and skips the whole directory in silence — no
+  # error, no target, and `ninja` still exits 0, so it is easy to believe
+  # the tests pass when they were never built. That directory holds the
+  # upstream correctness tests for code the SIMD work rewrites, including
+  # tests/unit/pixelformat.cxx and tests/unit/conv.cxx covering the
+  # PixelFormatAVX2 / PixelFormatSSSE3 paths. Only gtest_main is used; gmock
+  # is not needed.
+  #
+  # Installing this is not sufficient on an existing build tree: goCompile.sh
+  # skips the cmake step whenever build.ninja is already present, so the
+  # tests/unit targets never get generated. Run goCompile.sh --clean (or
+  # cmake by hand) once after installing.
+  gtest-devel
+
+  # xrefresh forces a full-screen expose. goMeasureX1.sh uses it to dirty the
+  # whole framebuffer each pass; it ships in its own package and is not
+  # installed by default. The script falls back to repainting the root window
+  # with xsetroot, but xrefresh is the more direct workload.
+  xrefresh
 )
 
 if [ "$WANT_PLASMA" = "1" ]; then
@@ -124,9 +146,25 @@ echo ""
 echo "  Sanity checks:"
 echo "    pkg-config --modversion zlib            # expect zlib-ng compat"
 echo "    pkg-config --modversion fltk            # expect 1.4.x"
+echo "    pkg-config --modversion gtest           # expect 1.17.x (tests/unit)"
 echo "    ffmpeg -hide_banner -encoders | grep -E 'libx264|libopenh264'"
 echo "    vainfo                                  # GPU VA-API entrypoints"
 echo ""
-echo "  Next: build with ./goCompileTest.sh (remote) or the local"
-echo "  build-viewer + Xvnc relink (see tigervnc/README.copilot.md)."
+echo "  Tests — what each needs:"
+echo "    ./goSimdTest.sh          SIMD harnesses; needs only a server build"
+echo "    ctest --test-dir <build> tests/unit; needs gtest-devel AND a"
+echo "                             RECONFIGURE. goCompile.sh skips cmake when"
+echo "                             build.ninja already exists, so after"
+echo "                             installing gtest run goCompile.sh --clean"
+echo "                             (or cmake by hand) or the dir stays skipped"
+echo "    ./goMeasureX1.sh         GetImageBatch bench; needs a built Xvnc"
+echo "    ./goH264Perf.sh          H.264 decode perf; needs /tmp/ms.264 and"
+echo "                             /tmp/ss.264 capture files to exist"
+echo ""
+echo "  Not covered by any package: tests/perf/fbperf needs the viewer, i.e."
+echo "  a build with -DBUILD_VIEWER=ON (goCompile.sh sets it OFF). Build it"
+echo "  via ./goCompileViewer.sh --local."
+echo ""
+echo "  Next: build with ./goCompile.sh --local (server + Xvnc), and"
+echo "  ./goCompileViewer.sh --local for the viewer."
 echo "===================================================="
