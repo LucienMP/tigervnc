@@ -129,22 +129,39 @@ else
   skip "convperf" "not built"
 fi
 
-# decperf/encperf replay a recorded RFB session; without one they cannot run.
+# decperf/encperf replay a recorded RFB session. ./goRecordCapture.sh makes
+# one; RFB_CAPTURE overrides the search.
 CAPTURE="${RFB_CAPTURE:-}"
 if [ -z "$CAPTURE" ]; then
-  for c in "$PERF/results"/*.rfb "$SRC_DIR"/*.rfb; do
+  for c in "$BUILD_DIR"/capture.rfb "$PERF/results"/*.rfb "$SRC_DIR"/*.rfb; do
     [ -f "$c" ] && { CAPTURE="$c"; break; }
   done
 fi
-for t in decperf encperf; do
-  if [ ! -x "$PERF/$t" ]; then
-    skip "$t" "not built"
-  elif [ -z "$CAPTURE" ]; then
-    skip "$t" "needs an RFB session capture — set RFB_CAPTURE=<file.rfb>"
-  else
-    run_test "$t" "$LOGDIR/$t.log" "$PERF/$t" "$CAPTURE"
-  fi
-done
+
+if [ ! -x "$PERF/decperf" ]; then
+  skip "decperf" "not built"
+elif [ -z "$CAPTURE" ]; then
+  skip "decperf" "no RFB capture — run ./goRecordCapture.sh"
+else
+  run_test "decperf" "$LOGDIR/decperf.log" "$PERF/decperf" "$CAPTURE"
+fi
+
+# encperf resumes at RFBSTATE_NORMAL, so it needs the cut taken *after*
+# ServerInit and the geometry passed explicitly — that message is the only
+# place it appears, and encperf never reads it.
+ENC_CAPTURE="${CAPTURE%.rfb}-normal.rfb"
+ENC_ARGS_FILE="${CAPTURE}.encargs"
+if [ ! -x "$PERF/encperf" ]; then
+  skip "encperf" "not built"
+elif [ -z "$CAPTURE" ] || [ ! -f "$ENC_CAPTURE" ]; then
+  skip "encperf" "no post-ServerInit capture — run ./goRecordCapture.sh"
+elif [ ! -f "$ENC_ARGS_FILE" ]; then
+  skip "encperf" "no geometry sidecar beside $CAPTURE — re-run ./goRecordCapture.sh"
+else
+  # shellcheck disable=SC2046  # word splitting is intended: these are flags
+  run_test "encperf" "$LOGDIR/encperf.log" \
+           "$PERF/encperf" $(cat "$ENC_ARGS_FILE") "$ENC_CAPTURE"
+fi
 
 if [ -x "$PERF/fbperf" ]; then
   # fbperf opens a window, so it needs a display to draw into.
