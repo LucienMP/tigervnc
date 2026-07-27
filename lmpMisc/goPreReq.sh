@@ -113,9 +113,24 @@ PKGS=(
   gtest-devel
 
   # xrefresh forces a full-screen expose. goMeasureX1.sh uses it to dirty the
-  # whole framebuffer each pass; it ships in its own package and is not
-  # installed by default. The script falls back to repainting the root window
-  # with xsetroot, but xrefresh is the more direct workload.
+  # whole framebuffer on every pass, which is what generates the capture load
+  # it measures. It ships in its own package and is NOT installed by default,
+  # and its absence is silent: the flood loop redirects to /dev/null, so the
+  # benchmark appears to run normally while driving almost no load. Install
+  # standalone with:
+  #
+  #     sudo dnf install -y xrefresh
+  #
+  # The script falls back to repainting the root window with xsetroot when
+  # xrefresh is missing, which dirties the same area; xrefresh is simply the
+  # more direct workload.
+  #
+  # Caveat worth knowing before reading its numbers: goMeasureX1.sh measures
+  # vncGetScreenImage(), which a normal Xvnc never calls. Its only caller is
+  # XserverDesktop::grabRegion(), which returns early unless shadowFramebuffer
+  # is set, and that is allocated only when setFramebuffer() gets a null
+  # pointer. xvnc.c always supplies a real framebuffer, so the batch/serial
+  # comparison exercises nothing on a stock Xvnc regardless of the workload.
   xrefresh
 )
 
@@ -158,6 +173,10 @@ echo "                             build.ninja already exists, so after"
 echo "                             installing gtest run goCompile.sh --clean"
 echo "                             (or cmake by hand) or the dir stays skipped"
 echo "    ./goMeasureX1.sh         GetImageBatch bench; needs a built Xvnc"
+echo "                             and xrefresh for a real workload:"
+echo "                               sudo dnf install -y xrefresh"
+echo "                             (see the note in section 3 — the code path"
+echo "                             it measures is not reached by a stock Xvnc)"
 echo "    ./goH264Perf.sh          H.264 decode perf; needs /tmp/ms.264 and"
 echo "                             /tmp/ss.264 capture files to exist"
 echo ""
