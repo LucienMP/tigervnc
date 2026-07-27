@@ -134,13 +134,6 @@ namespace rfb {
 
     bool checkSolidTile(const core::Rect& r, const uint8_t* colourValue,
                         const PixelBuffer *pb);
-    void extendSolidAreaByBlock(const core::Rect& r,
-                                const uint8_t* colourValue,
-                                const PixelBuffer* pb, core::Rect* er);
-    void extendSolidAreaByPixel(const core::Rect& r,
-                                const core::Rect& sr,
-                                const uint8_t* colourValue,
-                                const PixelBuffer* pb, core::Rect* er);
 
     PixelBuffer* preparePixelBuffer(const core::Rect& rect,
                                     const PixelBuffer* pb, bool convert);

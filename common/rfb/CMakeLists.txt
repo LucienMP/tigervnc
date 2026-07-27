@@ -43,6 +43,7 @@ target_link_libraries(rfb core rdr)
 target_link_libraries(rfb ${JPEG_LIBRARIES})
 
 add_library(rfbserver STATIC
+  opt/SolidRegion.cxx
   ClientParams.cxx
   EncodeManager.cxx
   EncodeManagerSIMD.cxx

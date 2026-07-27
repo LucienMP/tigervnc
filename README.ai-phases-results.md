@@ -155,7 +155,64 @@ lossy/refresh bookkeeping changes no wire bytes.
   setup — editing the repo requires re-syncing the file before the
   incremental make (`goCompile.sh` handles it on full runs).
 
-## Phase C — opt/ SolidRegion + RLEHeuristic · state: not started
+## Phase C — opt/ SolidRegion + RLEHeuristic · state: **COMPLETE**
+
+### What was built
+
+1. **`common/rfb/opt/SolidRegion.{h,cxx}`** — `findMaxSolidRect()`, a
+   decision-identical single-pass replacement for
+   `extendSolidAreaByBlock()` + `extendSolidAreaByPixel()` (both now
+   deleted from EncodeManager) with the `SolidBlockMinArea` bail folded
+   in. The win is structural: the old code paid a
+   `PixelBuffer::getBuffer()` virtual call + bpp dispatch per probed
+   tile/row/column (hundreds per solid area) and re-verified the
+   caller's seed tile; the new code fetches the buffer pointer once and
+   walks it directly (AVX2 span check on 32bpp, scalar otherwise).
+   Registered as a plain `rfbserver` source — no `-mavx2` needed.
+2. **`common/rfb/opt/RLEHeuristic.h`** — `shouldUseRLE(rleRuns, area)`
+   (`area > trueRuns*3/2`, i.e. RLE once average run length exceeds
+   1.5) replacing the historical `rleRuns <= area*2` at **both** the
+   serial (`writeSubRect`) and worker (`encodeSubRect`) sites, which was
+   unconditionally true (rleRuns ≤ area−1).
+
+### New tests
+
+- `lmpMisc/solidregion_test.cxx` — a **frozen copy of the historical
+  pair** as reference; 3,000 randomized framebuffers walked seed-by-seed
+  exactly like `findSolidRect()` → **144,660 solid seeds, all results
+  bit-identical**; plus the two timing scenarios below.
+- `lmpMisc/rleheuristic_test.cxx` — boundary cases (all-unique → no RLE,
+  single run → RLE, exact 1.5 threshold) + a sweep proving the
+  historical check was true for every legal input.
+
+### Measured results
+
+| Scenario | Old pair | findMaxSolidRect | Δ |
+| --- | --- | --- | --- |
+| Full-screen solid 1920×1080 | 1.184 ms | 0.663 ms | **1.79×** |
+| 300×240 solid patch in 1920×1080 noise | 0.045 ms | 0.018 ms | **2.56×** |
+
+encperf CPU (encoding) @1T: 20.5 → **19.6 ms** (cumulative vs 22.2 ms at
+Phase A start: **−12%**); Ratio 215.458 **unchanged** — expected, the
+replacement is bit-identical and (see below) the RLE fix cannot change
+Tight output. `goTestAll.sh`: **14 passed / 0 failed / 1 skipped**
+(+2 new tests); roundtrip_test still hash-exact.
+
+### Discoveries
+
+- **The `useRLE` fix has no wire effect for stock clients**: with Tight
+  preferred, `prepareEncoders` maps bitmap/bitmapRLE/indexed/indexedRLE
+  all to `encoderTight` (ZRLE likewise) — so the historically-dead
+  non-RLE branches select the *same encoder* either way. The fix
+  corrects stats bucketing and matters for RRE/Hextile-preferring
+  clients (high-transition 2-colour content now routes to Raw instead of
+  RRE, per the type system's intent). `README.ai-todo.md` §6.3's
+  validation concern ("encoderBitmap/encoderIndexed never ran") is
+  therefore moot for the default encoder set.
+- Exact equivalence with the historical greedy heuristic is preserved —
+  a truly scan-once algorithm would return *different* (sometimes
+  smaller) rects; the honest win under equivalence is killing the
+  per-probe dispatch overhead, which measured 1.8–2.6×.
 
 ## Phase D — Tight encode SIMD + JPEG hoisting · state: not started
 

@@ -56,6 +56,8 @@
 #include <rfb/TightJPEGEncoder.h>
 #include <rfb/VaapiJpegBackend.h>
 #include <rfb/EncodeManagerSIMD.h>
+#include <rfb/opt/RLEHeuristic.h>
+#include <rfb/opt/SolidRegion.h>
 #ifdef HAVE_LIBAV
 #include <rfb/H264Encoder.h>
 #endif
@@ -1012,28 +1014,16 @@ void EncodeManager::findSolidRect(const core::Rect& rect,
 
       sr.setXYWH(dx, dy, dw, dh);
       if (checkSolidTile(sr, colourValue, pb)) {
-        core::Rect erb, erp;
+        core::Rect erp;
 
         Encoder *encoder;
 
-        // We then try extending the area by adding more blocks
-        // in both directions and pick the combination that gives
-        // the largest area.
-        sr.setXYWH(dx, dy, rect.br.x - dx, rect.br.y - dy);
-        extendSolidAreaByBlock(sr, colourValue, pb, &erb);
-
-        // Did we end up getting the entire rectangle?
-        if (erb == rect)
-          erp = erb;
-        else {
-          // Don't bother with sending tiny rectangles
-          if (erb.area() < SolidBlockMinArea)
-            continue;
-
-          // Extend the area again, but this time one pixel
-          // row/column at a time.
-          extendSolidAreaByPixel(rect, erb, colourValue, pb, &erp);
-        }
+        // Grow the largest solid area around the seed: a single-pass,
+        // decision-identical replacement for the old block+pixel extend
+        // pair, with the SolidBlockMinArea bail folded in.
+        if (!findMaxSolidRect(rect, dx, dy, colourValue, pb,
+                              SolidSearchBlock, SolidBlockMinArea, &erp))
+          continue;
 
         // FIXME: This should ideally be done whilst scanning to avoid
         //        scanning the same area twice.
@@ -1218,10 +1208,9 @@ void EncodeManager::writeSubRect(const core::Rect& rect,
   if (!analyseRect(ppb, &info, maxColours))
     info.palette.clear();
 
-  // Different encoders might have different RLE overhead, but
-  // here we do a guess at RLE being the better choice if reduces
-  // the pixel count by 50%.
-  useRLE = info.rleRuns <= (rect.area() * 2);
+  // Cost-based RLE choice; see opt/RLEHeuristic.h (the historical
+  // check here was unconditionally true).
+  useRLE = shouldUseRLE(info.rleRuns, rect.area());
 
   switch (info.palette.size()) {
   case 0:
@@ -1311,7 +1300,8 @@ void EncodeManager::encodeSubRect(WorkerContext* ctx,
   if (!analyseRect(ppb, &info, maxColours))
     info.palette.clear();
 
-  useRLE = info.rleRuns <= (rect.area() * 2);
+  // Must stay identical to writeSubRect()'s choice; see opt/RLEHeuristic.h.
+  useRLE = shouldUseRLE(info.rleRuns, rect.area());
 
   switch (info.palette.size()) {
   case 0:
@@ -1531,105 +1521,6 @@ bool EncodeManager::checkSolidTile(const core::Rect& r,
                           (const uint8_t*)buffer, stride,
                           *(const uint8_t*)colourValue);
   }
-}
-
-void EncodeManager::extendSolidAreaByBlock(const core::Rect& r,
-                                           const uint8_t* colourValue,
-                                           const PixelBuffer* pb,
-                                           core::Rect* er)
-{
-  int dx, dy, dw, dh;
-  int w_prev;
-  core::Rect sr;
-  int w_best = 0, h_best = 0;
-
-  w_prev = r.width();
-
-  // We search width first, back off when we hit a different colour,
-  // and restart with a larger height. We keep track of the
-  // width/height combination that gives us the largest area.
-  for (dy = r.tl.y; dy < r.br.y; dy += SolidSearchBlock) {
-
-    dh = SolidSearchBlock;
-    if (dy + dh > r.br.y)
-      dh = r.br.y - dy;
-
-    // We test one block here outside the x loop in order to break
-    // the y loop right away.
-    dw = SolidSearchBlock;
-    if (dw > w_prev)
-      dw = w_prev;
-
-    sr.setXYWH(r.tl.x, dy, dw, dh);
-    if (!checkSolidTile(sr, colourValue, pb))
-      break;
-
-    for (dx = r.tl.x + dw; dx < r.tl.x + w_prev;) {
-
-      dw = SolidSearchBlock;
-      if (dx + dw > r.tl.x + w_prev)
-        dw = r.tl.x + w_prev - dx;
-
-      sr.setXYWH(dx, dy, dw, dh);
-      if (!checkSolidTile(sr, colourValue, pb))
-        break;
-
-      dx += dw;
-    }
-
-    w_prev = dx - r.tl.x;
-    if (w_prev * (dy + dh - r.tl.y) > w_best * h_best) {
-      w_best = w_prev;
-      h_best = dy + dh - r.tl.y;
-    }
-  }
-
-  er->tl.x = r.tl.x;
-  er->tl.y = r.tl.y;
-  er->br.x = er->tl.x + w_best;
-  er->br.y = er->tl.y + h_best;
-}
-
-void EncodeManager::extendSolidAreaByPixel(const core::Rect& r,
-                                           const core::Rect& sr,
-                                           const uint8_t* colourValue,
-                                           const PixelBuffer* pb,
-                                           core::Rect* er)
-{
-  int cx, cy;
-  core::Rect tr;
-
-  // Try to extend the area upwards.
-  for (cy = sr.tl.y - 1; cy >= r.tl.y; cy--) {
-    tr.setXYWH(sr.tl.x, cy, sr.width(), 1);
-    if (!checkSolidTile(tr, colourValue, pb))
-      break;
-  }
-  er->tl.y = cy + 1;
-
-  // ... downwards.
-  for (cy = sr.br.y; cy < r.br.y; cy++) {
-    tr.setXYWH(sr.tl.x, cy, sr.width(), 1);
-    if (!checkSolidTile(tr, colourValue, pb))
-      break;
-  }
-  er->br.y = cy;
-
-  // ... to the left.
-  for (cx = sr.tl.x - 1; cx >= r.tl.x; cx--) {
-    tr.setXYWH(cx, er->tl.y, 1, er->height());
-    if (!checkSolidTile(tr, colourValue, pb))
-      break;
-  }
-  er->tl.x = cx + 1;
-
-  // ... to the right.
-  for (cx = sr.br.x; cx < r.br.x; cx++) {
-    tr.setXYWH(cx, er->tl.y, 1, er->height());
-    if (!checkSolidTile(tr, colourValue, pb))
-      break;
-  }
-  er->br.x = cx;
 }
 
 PixelBuffer* EncodeManager::preparePixelBuffer(const core::Rect& rect,
