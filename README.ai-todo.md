@@ -155,6 +155,178 @@ Still uncovered:
 
 ---
 
+## 6. Plan items from the other attempt worth implementing (Opt #1, #4, #5)
+
+Cross-referenced against `plans/cpu-optimization-encoding-pipeline.md`, found in
+`/home/lucienmp/newtiger/tigervnc` (an unfinished, uncommitted attempt at the
+same encoding-pipeline speedups this branch already has — see
+`/home/lucienmp/README.speedup.md` for the full comparison). Of its 5 proposed
+optimizations, 2 are already covered here (pixel-conversion via real SIMD in
+`PixelFormat.cxx`, and "early termination" which was already stock behavior
+before any of this work started). The 3 below are genuine gaps, checked
+against current line numbers on `speedups-rebased`. **Re-check line numbers
+before patching — they will drift.**
+
+New code for these goes in a new directory, **`common/rfb/opt/`**, kept
+separate from `EncodeManager.cxx` so each piece is unit-testable in isolation
+before wiring into the real call sites (same reasoning as
+`EncodeManagerSIMD.cxx` being split out). Register new `.cxx` files in
+`common/rfb/CMakeLists.txt` as plain `rfbserver` sources — no `-mavx2` flag
+needed unless a file uses intrinsics directly (calling the existing
+`avx2_checkSolid32`/`avx2_runLength32` entry points doesn't require it). Add
+matching harnesses under `lmpMisc/`, following the `analyse_test.cxx` /
+`tightpal_test.cxx` naming and the `a211ea84`-style validation format
+(randomized correctness trials + measured before/after timing in the commit
+message).
+
+### 6.1 Opt #1 — unified single-pass solid-region detection
+
+**File:** `common/rfb/opt/SolidRegion.h` / `.cxx`
+
+`EncodeManager::findSolidRect()` (`EncodeManager.cxx:925`) still does the
+original two-phase search: 16×16 block scan (`SolidSearchBlock`, line 83) →
+`extendSolidAreaByBlock()` (~941-991, block-granularity extend in all 4
+directions) → `extendSolidAreaByPixel()` (~999-1022, one row/column at a
+time, **only if** the block phase didn't already cover the full rect). The
+`FIXME` right after both calls ("This should ideally be done whilst scanning
+to avoid scanning the same area twice") is still there, unaddressed. `a211ea84`
+made the per-tile primitive (`checkSolidTile`) faster; it didn't remove the
+double-scan structure — the pixel-extend phase still re-examines pixels the
+block-extend phase already looked at. Confirmed no single-pass alternative
+exists: `grep -rn "findMaxSolidRect\|flood"` returns nothing.
+
+**Build:**
+
+```cpp
+// SolidRegion.h
+namespace rfb {
+class PixelBuffer;
+// Largest solid rect containing seed point (dx,dy) within `rect`, given it's
+// known to hold `colourValue`. Single pass — replaces
+// extendSolidAreaByBlock() + extendSolidAreaByPixel(); no pixel is passed to
+// checkSolidTile/avx2_checkSolid32 more than once across the whole call.
+core::Rect findMaxSolidRect(const core::Rect& rect, int dx, int dy,
+                            const uint8_t* colourValue, const PixelBuffer* pb);
+}
+```
+
+Algorithm: (1) find the seed row's maximal solid run in one linear pass to
+fix a candidate width; (2) extend upward/downward one row at a time, checking
+the *same* candidate width span with a single `checkSolidTile()` call per row
+(replacing the 16-pixel block stepping, which currently re-invokes
+`checkSolidTile` per tile and discards partial-tile info); (3) only after
+height is fixed, check whether narrowing width extends height further,
+reusing already-computed row results rather than re-scanning pixel by pixel.
+
+**Integration:** replace `EncodeManager.cxx:970-991` (the
+`extendSolidAreaByBlock`/`extendSolidAreaByPixel` pair) with one call to
+`findMaxSolidRect()`. Leave the 16×16 seed loop, `SubRectMaxWidth`/
+`SubRectMaxArea` capping, solid-rect emission, and the four-way recursive
+leftover search untouched.
+
+Optionally fold in the "quick whole-rect" bailout from the other attempt
+(check if the whole `findSolidRect` input rect is solid before the seed loop
+even starts) — but cap it by width, since `checkSolidTile` only
+short-circuits at the first mismatch and a wide non-solid rect could scan far
+before failing. Full trade-off in `README.speedup.md`, Idea 1.
+
+**Test:** new `lmpMisc/solidregion_test.cxx` — randomized framebuffers with
+known solid regions, assert `findMaxSolidRect()` returns the exact same rect
+the current block+pixel pair does (thousands of trials, `a211ea84`-style).
+Measure `findSolidRect()` wall-clock on (a) full 1920×1080 solid fill and
+(b) a small solid area inside a much larger search rect — the case the old
+approach pays the double-scan tax on. Report both in the commit message.
+
+### 6.2 Opt #4 — rectangle split-result caching: **premise doesn't hold, don't implement**
+
+The plan describes caching a `countSplitRects()` because "each call
+re-computes the split count" and it's "called for every large rectangle in
+every update cycle." Checked against the real code — this doesn't match:
+
+- No `countSplitRects()` exists in this codebase or in the plan's own source
+  repo; the real function is `EncodeManager::computeNumRects()`
+  (`EncodeManager.cxx:800`, declared `EncodeManager.h:83`).
+- It does **not** enumerate sub-rects — it's closed-form arithmetic per rect
+  (`numRects += ((w-1)/sw+1) * ((h-1)/sh+1)`), O(1), no pixel access.
+- Called at most twice per outgoing update (`EncodeManager.cxx:493-494`,
+  `:533`) over the region's rect list (tens of rects, not thousands) — to
+  size `writeFramebufferUpdateStart(nRects)`. Not called repeatedly per rect.
+- The actual per-pixel work happens once, in `writeRects()`
+  (`EncodeManager.cxx:1030`) → `writeSubRect()` per piece — already
+  non-redundant within an update. Across updates, dirty-rect boundaries
+  rarely repeat exactly, so a cross-frame cache would have a low hit rate
+  while adding real cost (hashing, storage, invalidation).
+
+**Recommendation:** skip this one. If you want to confirm rather than take
+this on faith, profile `computeNumRects()` under `perf` during a normal
+session — it should not register as measurable.
+
+### 6.3 Opt #5 — real RLE cost heuristic (worse than the plan describes — currently dead code)
+
+**File:** `common/rfb/opt/RLEHeuristic.h` (header-only, no `.cxx` needed)
+
+`RectInfo` (`EncodeManager.cxx:113-116`) has `int rleRuns`, incremented once
+per colour transition in `analyseRect()` (`EncodeManager.cxx:1595`), bounded
+`0 <= rleRuns <= area - 1`. The decision — duplicated verbatim at
+`writeSubRect()` line **1149** and its worker-thread mirror
+`encodeSubRect()` line **1239** — is:
+
+```cpp
+useRLE = info.rleRuns <= (rect.area() * 2);
+```
+
+**Since `rleRuns` can never exceed `area - 1`, this is always true** — not
+"conservative"/"rarely selects RLE" as the plan claims, the opposite: `useRLE`
+is unconditionally `true` for every rect that reaches this switch. Trace the
+`switch (info.palette.size())` right below (1151-1169, and the 1241-1259
+copy): `encoderBitmap` and `encoderIndexed` (the non-RLE variants) can never
+be selected — dead code. Confirm with
+`grep -n "useRLE" common/rfb/EncodeManager.cxx`.
+
+**Build:**
+
+```cpp
+// RLEHeuristic.h
+namespace rfb {
+struct RectInfo;
+// Real cost-based replacement for the (currently always-true) useRLE check.
+// info.rleRuns is a transition count; true run count is rleRuns + 1.
+// Average run length = area / (rleRuns + 1) — pick RLE only once runs are
+// actually long enough to pay for their own overhead.
+inline bool shouldUseRLE(const RectInfo& info, int area) {
+  int trueRuns = info.rleRuns + 1;
+  return area > trueRuns * 3 / 2;   // tunable — validate against real captures
+}
+}
+```
+
+**Integration:** replace both `EncodeManager.cxx:1149` and `:1239`
+identically with `useRLE = shouldUseRLE(info, rect.area());` — they must
+change together or the single-threaded and worker-thread paths diverge.
+`#include <rfb/opt/RLEHeuristic.h>` in `EncodeManager.cxx`.
+
+**Safe protocol-wise** — `encodingBitmap`/`encodingBitmapRLE` and
+`encodingIndexed`/`encodingIndexedRLE` are both standard Tight sub-encodings
+already understood by any client that supports one; this only changes which
+correct encoding gets picked. What actually needs validation:
+
+1. **Decoded pixels unchanged** — add a round-trip test (encode, decode,
+   compare to source) for both branches. The non-RLE branches have
+   presumably never run in production (they were dead code), so there could
+   be a latent bug simply because nothing ever exercised them.
+2. **Output size flat or better** vs. always-RLE on real captures (desktop,
+   text, video) — since `useRLE` was always true before, verify the
+   conditional doesn't pick worse encodings anywhere in the corpus.
+3. New `lmpMisc/rleheuristic_test.cxx`: boundary cases — all-unique-colours
+   (should pick non-RLE), long runs (should pick RLE), the exact `3/2`
+   threshold boundary.
+
+Budget real testing time for exercising `encoderBitmap`/`encoderIndexed` for
+the first time, not just the heuristic arithmetic — that's the highest-risk
+part of this item.
+
+---
+
 ## Reproducing any of this
 
 ```bash
