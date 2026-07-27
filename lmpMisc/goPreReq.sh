@@ -88,7 +88,7 @@ PKGS=(
   # "must install xorg-macros/font-util ... before running autoconf".
   xorg-x11-util-macros     # xorg-macros.m4
   xorg-x11-font-utils      # fontutil.m4  (configure.ac: font-util >= 1.1)
-  xtrans-devel             # xtrans.m4 + X transport headers
+  xorg-x11-xtrans-devel    # xtrans.m4 + X transport headers
 
   # runtime needed to start / test Xvnc
   xkeyboard-config xkbcomp xorg-x11-fonts-misc

@@ -193,7 +193,13 @@ fi
 # reported from make's own exit status rather than being inferred from the
 # filtered output, so a broken build cannot reach "Done" looking healthy.
 run_make() {
-  local dir="$1" what="$2" filter="$3" log="/tmp/make-${what// /_}.$$.log"
+  # NB: separate `local` statements. Under `set -u` a single `local a=$1 b=${a}`
+  # declares every name before running the assignments, so the later reference
+  # sees an unset variable and aborts.
+  local dir="$1"
+  local what="$2"
+  local filter="$3"
+  local log="/tmp/make-${what// /_}.$$.log"
   local rc=0
   ( cd "$dir" && make -j"$NPROC" \
       TIGERVNC_SRCDIR="$SRC_DIR" \

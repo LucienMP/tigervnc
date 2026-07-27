@@ -19,8 +19,10 @@ set -euo pipefail
 REMOTE="${REMOTE:-$VNC_HOST}"
 SSH_KEY="${SSH_KEY:-$HOME/.ssh/lmpshared.priv}"
 CUSTOM_XVNC="$XVNC_BIN"
-WORKLOAD_SECS=20
-STAT_INTERVAL=2000
+WORKLOAD_SECS="${WORKLOAD_SECS:-20}"
+# Must match VNC_GETIMAGE_STAT_INTERVAL in unix/xserver/hw/vnc/vncHooks.c —
+# the server only logs a stats line every that many captures.
+STAT_INTERVAL=500
 VNC_PORT=5906
 
 MODE="${1:-both}"
@@ -90,11 +92,29 @@ REMOTE
   # Drive updates: flood xrefresh + rapidly scrolling xterm generates
   # large dirty regions every frame through the entire capture path.
   ssh_cmd "bash -s" <<REMOTE &
+export DISPLAY=:5
 END=\$(( \$(date +%s) + $WORKLOAD_SECS ))
-while [ \$(date +%s) -lt \$END ]; do
-  DISPLAY=:5 xrefresh 2>/dev/null
-  sleep 0.05
-done
+# xrefresh forces a full-screen expose, which is the cleanest way to dirty
+# the whole framebuffer. It ships in its own package and is often absent, so
+# fall back to repainting the root window, which dirties the same area.
+if command -v xrefresh >/dev/null 2>&1; then
+  while [ \$(date +%s) -lt \$END ]; do
+    xrefresh 2>/dev/null
+    sleep 0.05
+  done
+elif command -v xsetroot >/dev/null 2>&1; then
+  i=0
+  while [ \$(date +%s) -lt \$END ]; do
+    # alternate so every pass is a real change, not a no-op repaint
+    if [ \$(( i % 2 )) -eq 0 ]; then xsetroot -solid '#102030' 2>/dev/null
+    else                             xsetroot -solid '#304050' 2>/dev/null; fi
+    i=\$(( i + 1 ))
+    sleep 0.05
+  done
+else
+  echo "WARNING: neither xrefresh nor xsetroot found — workload is xterm only"
+  sleep $WORKLOAD_SECS
+fi
 REMOTE
   local flood_pid=$!
 
