@@ -90,6 +90,7 @@ namespace rfb {
 
     Encoder* startRect(const core::Rect& rect, int type);
     void endRect();
+    void flushRegionBatches();
 
     void writeCopyRects(const core::Region& copied,
                         const core::Point& delta);
@@ -178,6 +179,13 @@ namespace rfb {
     core::Region lossyRegion;
     core::Region recentlyChangedRegion;
     core::Region pendingRefreshRegion;
+
+    // Per-update batches of the lossy/refresh bookkeeping normally done
+    // per sub-rect; applied in bulk by flushRegionBatches() at the end
+    // of each update.
+    std::vector<core::Rect> updLossyRects;
+    std::vector<core::Rect> updLosslessRects;
+    std::vector<core::Rect> updRefreshedRects;
 
     core::Timer recentChangeTimer;
 

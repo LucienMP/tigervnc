@@ -101,7 +101,59 @@ bring-up + RFB handshake pass.
 
 ---
 
-## Phase B — Region/pixman churn · state: not started
+## Phase B — Region/pixman churn · state: **COMPLETE**
+
+### What was built
+
+1. **`core::Region` stores its pixman region by value** — removes one heap
+   allocation + free from every Region temporary, and the update pipeline
+   creates hundreds to thousands per frame. pixman's non-const API is
+   bridged with a private `pix()` accessor. (`common/core/Region.{h,cxx}`;
+   `pixman.h` moves into the public header — its include dirs were already
+   PUBLIC on the core CMake target.)
+2. **Bulk constructor** `Region(const Rect*, size_t)` /
+   `Region(const std::vector<Rect>&)` backed by `pixman_region_init_rects`
+   (one validated merge instead of N incremental unions).
+3. **Call sites converted:**
+   - `ComparingUpdateTracker`: `compareRect()` now collects changed blocks
+     into a plain rect vector; `compare()` merges them in one bulk Region
+     (was: one heap temporary + pixman union per changed 64px block —
+     ~510 on a full-screen 1080p change).
+   - `vncExtInit.cc` (`vncAddChanged`/`vncAddCopied`, Xvnc): one bulk
+     region per drawing op instead of one temporary + union per box.
+   - `EncodeManager::startRect`/`commitSubRect`: the 2-3 region ops per
+     sub-rect (lossyRegion/pendingRefreshRegion) become per-update rect
+     batches applied by a new `flushRegionBatches()` in 3 bulk ops per
+     update (sub-rects are disjoint, so batch order is irrelevant).
+
+### New test: `lmpMisc/region_test.cxx`
+
+20,000 randomized correctness trials (bulk ctor must equal loop-union
+exactly, overlapping/adjacent rects included) + timing. Registered in
+`goSimdTest.sh` + `goTestAll.sh`.
+
+### Measured results (before = PhaseA build, after = PhaseB)
+
+| Metric | Before | After | Δ |
+| --- | --- | --- | --- |
+| `Region(Rect)` temporary construct+destroy | 19.5 ns | 7.8 ns | **2.5×** |
+| Merge 510 blocks (full-screen 1080p compare) | 0.036 ms (loop) | 0.008 ms (bulk) | **4.5×** |
+| encperf CPU (encoding), EncodeThreads=1 | 22.2 ms | 20.5 ms | **−7.7%** |
+| encperf Ratio | 215.458 | 215.458 | unchanged |
+
+`goTestAll.sh`: **12 passed / 0 failed / 1 skipped** (+region_test);
+269/269 unit tests; E2E passes against the rebuilt Xvnc (bulk
+`vncAddChanged`). roundtrip_test still byte-exact — the batched
+lossy/refresh bookkeeping changes no wire bytes.
+
+### Discoveries
+
+- The dominant win is at the *call sites*, not inside pixman: the bulk
+  constructor is 4.5× the loop, but removing the per-subrect region ops
+  entirely (batching) is what moved encperf.
+- The Xvnc DDX build copies `hw/vnc` sources into the xserver tree at
+  setup — editing the repo requires re-syncing the file before the
+  incremental make (`goCompile.sh` handles it on full runs).
 
 ## Phase C — opt/ SolidRegion + RLEHeuristic · state: not started
 

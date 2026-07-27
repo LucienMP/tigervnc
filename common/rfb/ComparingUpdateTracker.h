@@ -45,7 +45,7 @@ namespace rfb {
     void logStats();
 
   private:
-    void compareRect(const core::Rect& r, core::Region* newchanged);
+    void compareRect(const core::Rect& r, std::vector<core::Rect>* changedRects);
     PixelBuffer* fb;
     ManagedPixelBuffer oldFb;
     bool firstCompare;

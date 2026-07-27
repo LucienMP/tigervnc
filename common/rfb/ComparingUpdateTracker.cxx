@@ -80,9 +80,15 @@ bool ComparingUpdateTracker::compare()
 
   changed.get_rects(&rects);
 
-  core::Region newChanged;
+  // Collect changed blocks as plain rects and merge them into a Region
+  // in one validated pass — repeated per-block assign_union() was a
+  // pixman allocation + band merge per block (hundreds per frame on a
+  // full-screen change).
+  std::vector<core::Rect> changedBlocks;
   for (i = rects.begin(); i != rects.end(); i++)
-    compareRect(*i, &newChanged);
+    compareRect(*i, &changedBlocks);
+
+  core::Region newChanged(changedBlocks);
 
   changed.get_rects(&rects);
   for (i = rects.begin(); i != rects.end(); i++)
@@ -113,14 +119,14 @@ void ComparingUpdateTracker::disable()
 }
 
 void ComparingUpdateTracker::compareRect(const core::Rect& r,
-                                         core::Region* newChanged)
+                                         std::vector<core::Rect>* changedRects)
 {
   if (!r.enclosed_by(fb->getRect())) {
     core::Rect safe;
     // Crop the rect and try again
     safe = r.intersect(fb->getRect());
     if (!safe.is_empty())
-      compareRect(safe, newChanged);
+      compareRect(safe, changedRects);
     return;
   }
 
@@ -227,8 +233,8 @@ void ComparingUpdateTracker::compareRect(const core::Rect& r,
 
           // Block change extends from (changeLeft, y) to (changeRight,
           // y + changeHeight)
-          newChanged->assign_union({{changeLeft, y,
-                                     changeRight, y + changeHeight}});
+          changedRects->push_back({changeLeft, y,
+                                   changeRight, y + changeHeight});
 
           // Copy the change from fb to oldFb to allow future changes to be identified
           for (int row = 0; row < changeHeight; row++)

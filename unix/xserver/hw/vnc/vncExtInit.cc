@@ -435,24 +435,32 @@ void vncSetLEDState(unsigned long leds)
     desktop[scr]->setLEDState(state);
 }
 
+// A drawing op can report many boxes (CopyWindow, PolyFillRect, ...);
+// merge them into one Region in a single validated pass instead of one
+// heap-allocated temporary + incremental pixman union per box.
+static core::Region rectsToRegion(int nRects, const struct UpdateRect* rects)
+{
+  std::vector<core::Rect> rectVec;
+
+  rectVec.reserve(nRects);
+  for (int i = 0; i < nRects; i++)
+    rectVec.push_back({rects[i].x1, rects[i].y1,
+                       rects[i].x2, rects[i].y2});
+
+  return core::Region(rectVec);
+}
+
 void vncAddChanged(int scrIdx, int nRects,
                    const struct UpdateRect *rects)
 {
-  for (int i = 0;i < nRects;i++) {
-    desktop[scrIdx]->add_changed({{rects[i].x1, rects[i].y1,
-                                   rects[i].x2, rects[i].y2}});
-  }
+  desktop[scrIdx]->add_changed(rectsToRegion(nRects, rects));
 }
 
 void vncAddCopied(int scrIdx, int nRects,
                   const struct UpdateRect *rects,
                   int dx, int dy)
 {
-  for (int i = 0;i < nRects;i++) {
-    desktop[scrIdx]->add_copied({{rects[i].x1, rects[i].y1,
-                                  rects[i].x2, rects[i].y2}},
-                                {dx, dy});
-  }
+  desktop[scrIdx]->add_copied(rectsToRegion(nRects, rects), {dx, dy});
 }
 
 void vncSetCursorSprite(int width, int height, int hotX, int hotY,

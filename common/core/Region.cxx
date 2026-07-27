@@ -34,102 +34,119 @@ static LogWriter vlog("Region");
 
 Region::Region()
 {
-  rgn = new struct pixman_region16;
-  pixman_region_init(rgn);
+  pixman_region_init(&rgn);
 }
 
 Region::Region(const Rect& r)
 {
-  rgn = new struct pixman_region16;
-  pixman_region_init_rect(rgn, r.tl.x, r.tl.y, r.width(), r.height());
+  pixman_region_init_rect(&rgn, r.tl.x, r.tl.y, r.width(), r.height());
+}
+
+Region::Region(const Rect* rects, size_t nRects)
+{
+  std::vector<pixman_box16_t> boxes(nRects);
+
+  for (size_t i = 0; i < nRects; i++) {
+    boxes[i].x1 = rects[i].tl.x;
+    boxes[i].y1 = rects[i].tl.y;
+    boxes[i].x2 = rects[i].br.x;
+    boxes[i].y2 = rects[i].br.y;
+  }
+
+  // A single validated merge; on allocation failure pixman leaves the
+  // region initialised (empty), matching the class's no-throw style.
+  pixman_region_init_rects(&rgn, boxes.data(), (int)nRects);
+}
+
+Region::Region(const std::vector<Rect>& rects)
+  : Region(rects.data(), rects.size())
+{
 }
 
 Region::Region(const Region& r)
 {
-  rgn = new struct pixman_region16;
-  pixman_region_init(rgn);
-  pixman_region_copy(rgn, r.rgn);
+  pixman_region_init(&rgn);
+  pixman_region_copy(&rgn, &r.rgn);
 }
 
 Region::~Region()
 {
-  pixman_region_fini(rgn);
-  delete rgn;
+  pixman_region_fini(&rgn);
 }
 
 Region& Region::operator=(const Region& r)
 {
-  pixman_region_copy(rgn, r.rgn);
+  pixman_region_copy(&rgn, &r.rgn);
   return *this;
 }
 
 void Region::clear()
 {
   // pixman_region_clear() isn't available on some older systems
-  pixman_region_fini(rgn);
-  pixman_region_init(rgn);
+  pixman_region_fini(&rgn);
+  pixman_region_init(&rgn);
 }
 
 void Region::reset(const Rect& r)
 {
-  pixman_region_fini(rgn);
-  pixman_region_init_rect(rgn, r.tl.x, r.tl.y, r.width(), r.height());
+  pixman_region_fini(&rgn);
+  pixman_region_init_rect(&rgn, r.tl.x, r.tl.y, r.width(), r.height());
 }
 
 void Region::translate(const Point& delta)
 {
-  pixman_region_translate(rgn, delta.x, delta.y);
+  pixman_region_translate(&rgn, delta.x, delta.y);
 }
 
 void Region::assign_intersect(const Region& r)
 {
-  pixman_region_intersect(rgn, rgn, r.rgn);
+  pixman_region_intersect(&rgn, &rgn, &r.rgn);
 }
 
 void Region::assign_union(const Region& r)
 {
-  pixman_region_union(rgn, rgn, r.rgn);
+  pixman_region_union(&rgn, &rgn, &r.rgn);
 }
 
 void Region::assign_subtract(const Region& r)
 {
-  pixman_region_subtract(rgn, rgn, r.rgn);
+  pixman_region_subtract(&rgn, &rgn, &r.rgn);
 }
 
 Region Region::intersect(const Region& r) const
 {
   Region ret;
-  pixman_region_intersect(ret.rgn, rgn, r.rgn);
+  pixman_region_intersect(ret.pix(), pix(), r.pix());
   return ret;
 }
 
 Region Region::union_(const Region& r) const
 {
   Region ret;
-  pixman_region_union(ret.rgn, rgn, r.rgn);
+  pixman_region_union(ret.pix(), pix(), r.pix());
   return ret;
 }
 
 Region Region::subtract(const Region& r) const
 {
   Region ret;
-  pixman_region_subtract(ret.rgn, rgn, r.rgn);
+  pixman_region_subtract(ret.pix(), pix(), r.pix());
   return ret;
 }
 
 bool Region::operator==(const Region& r) const
 {
-  return pixman_region_equal(rgn, r.rgn);
+  return pixman_region_equal(pix(), r.pix());
 }
 
 bool Region::operator!=(const Region& r) const
 {
-  return !pixman_region_equal(rgn, r.rgn);
+  return !pixman_region_equal(pix(), r.pix());
 }
 
 int Region::numRects() const
 {
-  return pixman_region_n_rects(rgn);
+  return pixman_region_n_rects(pix());
 }
 
 bool Region::get_rects(std::vector<Rect>* rects,
@@ -139,7 +156,7 @@ bool Region::get_rects(std::vector<Rect>* rects,
   const pixman_box16_t* boxes;
   int xInc, yInc, i;
 
-  boxes = pixman_region_rectangles(rgn, &nRects);
+  boxes = pixman_region_rectangles(pix(), &nRects);
 
   rects->clear();
   rects->reserve(nRects);
@@ -178,7 +195,7 @@ bool Region::get_rects(std::vector<Rect>* rects,
 Rect Region::get_bounding_rect() const
 {
   const pixman_box16_t* extents;
-  extents = pixman_region_extents(rgn);
+  extents = pixman_region_extents(pix());
   return Rect(extents->x1, extents->y1, extents->x2, extents->y2);
 }
 

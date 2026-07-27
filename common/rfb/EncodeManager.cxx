@@ -547,6 +547,8 @@ void EncodeManager::doUpdate(bool allowLossy, const
     writeRects(changed, pb);
     writeRects(cursorRegion, renderedCursor);
 
+    flushRegionBatches();
+
     conn->writer()->writeFramebufferUpdateEnd();
 }
 
@@ -596,6 +598,8 @@ bool EncodeManager::writeH264Update(const core::Region& changed,
   }
 
   writeRects(cursorRegion, renderedCursor);
+
+  flushRegionBatches();
 
   conn->writer()->writeFramebufferUpdateEnd();
 
@@ -890,13 +894,13 @@ Encoder* EncodeManager::startRect(const core::Rect& rect, int type)
   if ((encoder->flags & EncoderLossy) &&
       ((encoder->losslessQuality == -1) ||
        (encoder->getQualityLevel() < encoder->losslessQuality)))
-    lossyRegion.assign_union(rect);
+    updLossyRects.push_back(rect);
   else
-    lossyRegion.assign_subtract(rect);
+    updLosslessRects.push_back(rect);
 
   // This was either a rect getting refreshed, or a rect that just got
   // new content. Either way we should not try to refresh it anymore.
-  pendingRefreshRegion.assign_subtract(rect);
+  updRefreshedRects.push_back(rect);
 
   return encoder;
 }
@@ -912,6 +916,27 @@ void EncodeManager::endRect()
 
   klass = activeEncoders[activeType];
   stats[klass][activeType].bytes += length;
+}
+
+void EncodeManager::flushRegionBatches()
+{
+  // Apply the lossy/refresh bookkeeping collected during this update in
+  // three bulk region operations instead of 2-3 pixman ops (each with a
+  // heap-allocated temporary) per sub-rectangle. A sub-rect is encoded
+  // exactly once per update, so the lossy and lossless sets are
+  // disjoint and the union/subtract order does not matter.
+  if (!updLossyRects.empty()) {
+    lossyRegion.assign_union(core::Region(updLossyRects));
+    updLossyRects.clear();
+  }
+  if (!updLosslessRects.empty()) {
+    lossyRegion.assign_subtract(core::Region(updLosslessRects));
+    updLosslessRects.clear();
+  }
+  if (!updRefreshedRects.empty()) {
+    pendingRefreshRegion.assign_subtract(core::Region(updRefreshedRects));
+    updRefreshedRects.clear();
+  }
 }
 
 void EncodeManager::writeCopyRects(const core::Region& copied,
@@ -1349,11 +1374,11 @@ void EncodeManager::commitSubRect(const SubRectResult& res,
   if ((encoder->flags & EncoderLossy) &&
       ((encoder->losslessQuality == -1) ||
        (encoder->getQualityLevel() < encoder->losslessQuality)))
-    lossyRegion.assign_union(res.rect);
+    updLossyRects.push_back(res.rect);
   else
-    lossyRegion.assign_subtract(res.rect);
+    updLosslessRects.push_back(res.rect);
 
-  pendingRefreshRegion.assign_subtract(res.rect);
+  updRefreshedRects.push_back(res.rect);
 
   stats[res.klass][res.type].bytes +=
     conn->getOutStream()->length() - beforeLength;

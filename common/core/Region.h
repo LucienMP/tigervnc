@@ -22,11 +22,15 @@
 #ifndef __CORE_REGION_INCLUDED__
 #define __CORE_REGION_INCLUDED__
 
+#include <stddef.h>
+
 #include <vector>
 
 #include <core/Rect.h>
 
-struct pixman_region16;
+extern "C" {
+#include <pixman.h>
+}
 
 namespace core {
 
@@ -39,6 +43,11 @@ namespace core {
     Region();
     // Create a rectangular region
     Region(const Rect& r);
+    // Create a region from a set of rectangles in a single validated
+    // merge — much cheaper than repeated assign_union() when many
+    // rectangles are combined at once.
+    Region(const Rect* rects, size_t nRects);
+    Region(const std::vector<Rect>& rects);
 
     Region(const Region& r);
     Region &operator=(const Region& src);
@@ -77,7 +86,16 @@ namespace core {
 
   protected:
 
-    struct pixman_region16* rgn;
+    // Stored by value: a Region is created and destroyed on almost every
+    // update-pipeline operation, and a heap allocation per temporary was
+    // measurable churn (see README.ai-implement.md Phase B).
+    struct pixman_region16 rgn;
+
+  private:
+    // pixman's API is not const-correct; this hands const methods a
+    // non-const pixman pointer for read-only calls.
+    pixman_region16* pix() const
+    { return const_cast<pixman_region16*>(&rgn); }
   };
 
 };
