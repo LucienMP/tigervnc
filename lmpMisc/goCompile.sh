@@ -20,9 +20,10 @@
 #   --key <path>            SSH private key for --remote (optional; falls back
 #                           to ssh-agent / default keys if omitted).
 #   --clean                 Wipe the build dir and rebuild from scratch.
-#   --src <dir>             TigerVNC source tree    (default /opt/tiger/tigervnc)
-#   --build <dir>           Out-of-tree build root  (default /opt/tiger/build)
-#   --cache <dir>           Tarball cache           (default /opt/tiger/cache)
+#   --src <dir>             TigerVNC source tree    (default: the checkout
+#                           this script lives in)
+#   --build <dir>           Out-of-tree build root  (default <src>-build)
+#   --cache <dir>           Tarball cache           (default <src>-cache)
 #
 # NOTE: --src/--build/--cache are paths on the machine that does the build
 #       (the remote host when --remote is used). For --remote the source tree
@@ -31,13 +32,14 @@
 set -euo pipefail
 
 # ── Defaults ────────────────────────────────────────────────────────────────
+# SRC_DIR/BUILD_DIR/CACHE_DIR default to values derived from this script's
+# location inside the source tree; see common.sh.
+. "$(dirname "$(readlink -f "$0")")/common.sh"
+
 MODE=""
 REMOTE_HOST=""
 SSH_KEY=""
 CLEAN=0
-SRC_DIR=/opt/tiger/tigervnc
-BUILD_DIR=/opt/tiger/build
-CACHE_DIR=/opt/tiger/cache
 
 # xorg-server version must match the patch in unix/xserver21.patch
 XSERVER_VER=21.1.23

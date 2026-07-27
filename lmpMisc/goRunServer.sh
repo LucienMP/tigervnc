@@ -1,10 +1,13 @@
 #!/bin/bash
-# goRunServer.sh — Start the TigerVNC test environment on 192.168.2.196
+# goRunServer.sh — Start the TigerVNC test environment on a remote host
 #
 # Starts two VNC servers on the remote exercising different code paths:
 #   port 5905 → our custom x0vncserver  (SIMD rfb library, PollingManager)
 #   port 5906 → our custom Xvnc         (vncHooks.c, DRI3, server integration)
 # Both serve the same virtual X display (:5).
+#
+# Prefer goRunNewServer.sh, which supersedes this script and handles both
+# local and remote targets. Set REMOTE=<host> for anything but localhost.
 #
 # Usage:
 #   ./goRunServer.sh            # openbox + xterm (fast, minimal)
@@ -12,10 +15,12 @@
 
 set -euo pipefail
 
-REMOTE=192.168.2.196
-SSH_KEY=~/.ssh/lmpshared.priv
-CUSTOM_X0VNC=/home/lucienmp/tiger/build/unix/x0vncserver/x0vncserver
-CUSTOM_XVNC=/home/lucienmp/tiger/build/unix/xserver/hw/vnc/Xvnc
+. "$(dirname "$(readlink -f "$0")")/common.sh"
+
+REMOTE="${REMOTE:-$VNC_HOST}"
+SSH_KEY="${SSH_KEY:-$HOME/.ssh/lmpshared.priv}"
+CUSTOM_X0VNC="$X0VNC_BIN"
+CUSTOM_XVNC="$XVNC_BIN"
 
 USE_PLASMA=0
 for arg in "$@"; do

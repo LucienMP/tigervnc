@@ -14,7 +14,9 @@
 
 set -euo pipefail
 
-CUSTOM_XVNC=/opt/tiger/build/unix/xserver/hw/vnc/Xvnc
+. "$(dirname "$(readlink -f "$0")")/common.sh"
+
+CUSTOM_XVNC="$XVNC_BIN"
 USE_PLASMA=1
 REQUESTED_DISP=""
 KILL_MODE=0

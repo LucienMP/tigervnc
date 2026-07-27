@@ -1,22 +1,23 @@
 #!/bin/bash
-# goCompileTest.sh — Full TigerVNC build on 192.168.2.196
+# goCompileOnly.sh — Phase A only: CMake/Ninja build, no Xvnc DDX.
 #
-# Phase A: CMake/Ninja — rfb library, x0vncserver, w0vncserver, utilities
-# Phase B: Xvnc       — downloads xorg-server 21.1.23, patches, configures, builds
+# Builds the rfb libraries, x0vncserver and utilities. Skips the xorg-server
+# fetch/patch/build that goCompile.sh does in its Phase B, so it is the
+# fastest way to check that a source change still compiles.
 #
 # Usage:
-#   ./goCompileTest.sh           # incremental (only changed files)
-#   ./goCompileTest.sh --clean   # wipe build dir and rebuild everything
+#   ./goCompileOnly.sh           # incremental (only changed files)
+#   ./goCompileOnly.sh --clean   # wipe build dir and rebuild everything
+#
+# Override REMOTE=<host> in the environment to build over SSH instead.
 
 set -euo pipefail
 
-REMOTE=192.168.2.196
-SSH_KEY=~/.ssh/lmpshared.priv
+# Paths derive from this script's location in the source tree; see common.sh.
+. "$(dirname "$(readlink -f "$0")")/common.sh"
 
-# Paths on the remote machine
-SRC_DIR=/opt/tiger/tigervnc           # NFS-mounted TigerVNC source
-BUILD_DIR=/opt/tiger/build # CMake + Xvnc out-of-tree build root
-CACHE_DIR=/opt/tiger/cache # tarball cache (avoids re-download)
+REMOTE="${REMOTE:-}"                     # empty = build locally
+SSH_KEY="${SSH_KEY:-$HOME/.ssh/lmpshared.priv}"
 
 # xorg-server version must match the patch in unix/xserver21.patch
 XSERVER_VER=21.1.23

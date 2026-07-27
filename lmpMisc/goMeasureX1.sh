@@ -9,13 +9,16 @@
 #   ./goMeasureX1.sh batch      run batch mode only
 #   ./goMeasureX1.sh serial     run serial mode only
 #
-# Requires: Xvnc built on 192.168.2.196; local DISPLAY for vncviewer.
+# Requires: a built Xvnc (see goCompile.sh); local DISPLAY for vncviewer.
+# Runs against $REMOTE, which defaults to this machine.
 
 set -euo pipefail
 
-REMOTE=192.168.2.196
-SSH_KEY=~/.ssh/lmpshared.priv
-CUSTOM_XVNC=/home/lucienmp/tiger/build/unix/xserver/hw/vnc/Xvnc
+. "$(dirname "$(readlink -f "$0")")/common.sh"
+
+REMOTE="${REMOTE:-$VNC_HOST}"
+SSH_KEY="${SSH_KEY:-$HOME/.ssh/lmpshared.priv}"
+CUSTOM_XVNC="$XVNC_BIN"
 WORKLOAD_SECS=20
 STAT_INTERVAL=2000
 VNC_PORT=5906
@@ -23,8 +26,10 @@ VNC_PORT=5906
 MODE="${1:-both}"
 LOCAL_DISPLAY="${DISPLAY:-:1}"
 
+# Run the measurement commands as the test account, so the servers under test
+# never run as the invoking user.
 ssh_cmd() {
-  ssh -i "$SSH_KEY" "$REMOTE" "$@"
+  VNC_HOST="$REMOTE" vnc_ssh "$@"
 }
 
 # ---------------------------------------------------------------------------

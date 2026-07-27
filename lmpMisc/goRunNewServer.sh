@@ -7,10 +7,11 @@
 #
 # ── Options ────────────────────────────────────────────────────────────────
 #   --remote <host>    SSH to this host to run the servers (default: local)
-#   --user <username>  Run servers as this user (default: current $USER)
+#   --user <username>  Run servers as this user (default: $VNC_USER, the
+#                      unprivileged test account — see common.sh).
 #                      When --user differs from $USER, the script SSHes to
-#                      localhost (or --remote host) as that user.
-#                      Requires SSH keys already configured for that user.
+#                      localhost (or --remote host) as that user, using an
+#                      SSH key if one is configured and $VNC_PASS otherwise.
 #   --display :N       X display number to create (default: :5)
 #                      Xvnc binds port 5900+N; x0vncserver binds 5900+N+1.
 #                      Fails early with a clear error if either port is taken.
@@ -27,15 +28,14 @@
 #   With --remote:     vncviewer <host>:<port>
 #
 # ── Binary paths ───────────────────────────────────────────────────────────
-#   Both servers are taken from the custom build at:
-#     /home/lucienmp/tiger/build/unix/xserver/hw/vnc/Xvnc
-#     /home/lucienmp/tiger/build/unix/x0vncserver/x0vncserver
-#   Rebuild with: ./goCompileTest.sh
+#   Both servers are taken from the custom build at $XVNC_BIN / $X0VNC_BIN,
+#   which default to <checkout>-build (see common.sh).
+#   Rebuild with: ./goCompile.sh --local
 #
 # ── Cross-user access ──────────────────────────────────────────────────────
-#   When --user differs from the invoking user (e.g. --user xtest), the
-#   script adds execute-only permission to $HOME so the target user can
-#   traverse the path to the build binaries without being able to list it.
+#   When --user differs from the invoking user, the script adds execute-only
+#   permission along the path to the build so the target user can traverse to
+#   the binaries without being able to list the intervening directories.
 #
 # ── Logs (on the target host) ──────────────────────────────────────────────
 #   /tmp/xvncN.log          Xvnc output
@@ -43,22 +43,24 @@
 #   /tmp/plasmaN.log        KDE Plasma output (--plasma only)
 #
 # ── Examples ───────────────────────────────────────────────────────────────
-#   ./goRunNewServer.sh                                     # local, $USER, :5
-#   ./goRunNewServer.sh --user xtest                        # local, xtest, :5
-#   ./goRunNewServer.sh --user xtest --display :7           # local, xtest, :7
-#   ./goRunNewServer.sh --remote 192.168.2.196              # remote, $USER, :5
-#   ./goRunNewServer.sh --remote 192.168.2.196 --user xtest --display :6 --plasma
+#   ./goRunNewServer.sh                          # local, vncuser, :5
+#   ./goRunNewServer.sh --display :7             # local, vncuser, :7
+#   ./goRunNewServer.sh --user $USER             # local, invoking user, :5
+#   ./goRunNewServer.sh --remote host1           # remote, vncuser, :5
+#   ./goRunNewServer.sh --remote host1 --display :6 --plasma
 
 set -euo pipefail
 
 # ── Defaults ─────────────────────────────────────────────────────────────────
+. "$(dirname "$(readlink -f "$0")")/common.sh"
+
 REMOTE=""
-TARGET_USER="$USER"
+TARGET_USER="$VNC_USER"
 DISPLAY_NUM=5
-SSH_KEY=~/.ssh/lmpshared.priv
+SSH_KEY="${SSH_KEY:-$HOME/.ssh/lmpshared.priv}"
 USE_PLASMA=0
-CUSTOM_X0VNC=/home/lucienmp/tiger/build/unix/x0vncserver/x0vncserver
-CUSTOM_XVNC=/home/lucienmp/tiger/build/unix/xserver/hw/vnc/Xvnc
+CUSTOM_X0VNC="$X0VNC_BIN"
+CUSTOM_XVNC="$XVNC_BIN"
 
 # ── Argument parsing ──────────────────────────────────────────────────────────
 while [[ $# -gt 0 ]]; do
@@ -91,16 +93,32 @@ DISPLAY_STR=":${DISPLAY_NUM}"
 # ── Determine how to run commands on the target ───────────────────────────────
 # Use SSH when: a remote host is given, OR a different user is requested.
 # For same-user local runs, skip SSH entirely.
+#
+# For the unprivileged test account we go through vnc_ssh(), which picks key
+# auth when available and falls back to $VNC_PASS. Any other user still uses
+# the explicit key, which must already be configured.
+SSH_OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
+          -o LogLevel=ERROR)
+USE_VNC_SSH=0
 if [[ -n "$REMOTE" ]]; then
   TARGET_HOST="$REMOTE"
-  RUN_PREFIX="ssh -i $SSH_KEY ${TARGET_USER}@${REMOTE}"
+  if [[ "$TARGET_USER" == "$VNC_USER" ]]; then
+    USE_VNC_SSH=1; VNC_HOST="$REMOTE"
+  else
+    RUN_PREFIX="ssh -i $SSH_KEY ${SSH_OPTS[*]} ${TARGET_USER}@${REMOTE}"
+  fi
 elif [[ "$TARGET_USER" != "$USER" ]]; then
   TARGET_HOST="localhost"
-  RUN_PREFIX="ssh -i $SSH_KEY ${TARGET_USER}@localhost"
+  if [[ "$TARGET_USER" == "$VNC_USER" ]]; then
+    USE_VNC_SSH=1; VNC_HOST="localhost"
+  else
+    RUN_PREFIX="ssh -i $SSH_KEY ${SSH_OPTS[*]} ${TARGET_USER}@localhost"
+  fi
 else
   TARGET_HOST="local"
   RUN_PREFIX=""
 fi
+RUN_PREFIX="${RUN_PREFIX:-}"
 
 echo "==> Target: ${TARGET_USER}@${TARGET_HOST}  display ${DISPLAY_STR}  \
 Xvnc:${XVNC_PORT}  x0vnc:${X0VNC_PORT}"
@@ -116,16 +134,19 @@ for port in $XVNC_PORT $X0VNC_PORT; do
 done
 
 # ── Ensure binary paths are traversable for cross-user local runs ─────────────
-# If xtest (or any non-current user) needs to reach /home/lucienmp/tiger/build/,
-# every directory in the path needs at least +x for others.
+# For the target user to reach the build output, every directory on the way
+# needs at least +x for others, and the build itself needs +r.
 if [[ -z "$REMOTE" && "$TARGET_USER" != "$USER" ]]; then
-  # Add execute-only (not read) to the home dir so others can traverse it.
-  chmod o+x "$HOME" 2>/dev/null || true
+  vnc_grant_traversal "$CUSTOM_XVNC" "$CUSTOM_X0VNC"
 fi
 
 # ── Remote payload ────────────────────────────────────────────────────────────
 run_payload() {
-  ${RUN_PREFIX:+$RUN_PREFIX} bash -s << REMOTE_EOF
+  if [[ "$USE_VNC_SSH" == "1" ]]; then
+    vnc_ssh bash -s
+  else
+    ${RUN_PREFIX:+$RUN_PREFIX} bash -s
+  fi << REMOTE_EOF
 set -euo pipefail
 
 CUSTOM_X0VNC=$CUSTOM_X0VNC

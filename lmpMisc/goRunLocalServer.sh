@@ -1,21 +1,24 @@
 #!/bin/bash
-# goRunServer.sh — Start the TigerVNC test environment on 192.168.2.196
+# goRunLocalServer.sh — Start the TigerVNC test environment on this machine
 #
-# Starts two VNC servers on the remote exercising different code paths:
+# Starts two VNC servers locally exercising different code paths:
 #   port 5905 → our custom x0vncserver  (SIMD rfb library, PollingManager)
 #   port 5906 → our custom Xvnc         (vncHooks.c, DRI3, server integration)
 # Both serve the same virtual X display (:5).
 #
+# Runs as the invoking user. To run as the unprivileged test account instead,
+# use goRunNewServer.sh (which defaults to $VNC_USER) or goLocalTest.sh.
+#
 # Usage:
-#   ./goRunServer.sh            # openbox + xterm (fast, minimal)
-#   ./goRunServer.sh --plasma   # KDE Plasma (full desktop, needs plasma-workspace)
+#   ./goRunLocalServer.sh            # openbox + xterm (fast, minimal)
+#   ./goRunLocalServer.sh --plasma   # KDE Plasma (needs plasma-workspace)
 
 set -euo pipefail
 
-REMOTE=192.168.2.196
-SSH_KEY=~/.ssh/lmpshared.priv
-CUSTOM_X0VNC=/home/lucienmp/tiger/build/unix/x0vncserver/x0vncserver
-CUSTOM_XVNC=/home/lucienmp/tiger/build/unix/xserver/hw/vnc/Xvnc
+. "$(dirname "$(readlink -f "$0")")/common.sh"
+
+CUSTOM_X0VNC="$X0VNC_BIN"
+CUSTOM_XVNC="$XVNC_BIN"
 
 USE_PLASMA=0
 for arg in "$@"; do

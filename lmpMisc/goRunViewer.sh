@@ -6,7 +6,9 @@
 #   ./goRunViewer.sh 5906      connect to custom Xvnc        (port 5906, vncHooks/DRI3)
 #   ./goRunViewer.sh HOST:PORT connect to an explicit address
 
-REMOTE=192.168.2.196
+. "$(dirname "$(readlink -f "$0")")/common.sh"
+
+REMOTE="${REMOTE:-$VNC_HOST}"
 DEFAULT_PORT=5905
 
 # parse argument
@@ -18,11 +20,17 @@ else
   TARGET="$1"
 fi
 
-# pick viewer
-if command -v vncviewer >/dev/null 2>&1; then
+# pick viewer — prefer the freshly-built one so client-side changes are
+# actually exercised, fall back to whatever is on PATH.
+if [ -x "$VNCVIEWER_BIN" ]; then
+  VIEWER="$VNCVIEWER_BIN"
+elif command -v vncviewer >/dev/null 2>&1; then
   VIEWER=vncviewer
+  echo "NOTE: using system vncviewer; build a fresh one with" \
+       "./goCompileViewer.sh --local"
 else
-  echo "ERROR: vncviewer not found. Install tigervnc or another VNC client."
+  echo "ERROR: vncviewer not found. Build one with ./goCompileViewer.sh --local"
+  echo "       or install tigervnc / another VNC client."
   exit 1
 fi
 

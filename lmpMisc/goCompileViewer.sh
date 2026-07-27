@@ -24,8 +24,9 @@
 #   --key <path>            SSH private key for --remote (optional; falls back
 #                           to ssh-agent / default keys if omitted).
 #   --clean                 Wipe the build dir and rebuild from scratch.
-#   --src <dir>             TigerVNC source tree   (default /opt/tiger/tigervnc)
-#   --build <dir>           Viewer build root      (default /opt/tiger/build-viewer)
+#   --src <dir>             TigerVNC source tree   (default: the checkout this
+#                           script lives in)
+#   --build <dir>           Viewer build root      (default <src>-build-viewer)
 #   --cache <dir>           Accepted for parity with goCompile.sh (unused here).
 #
 # NOTE: --src/--build are paths on the machine that does the build (the remote
@@ -34,13 +35,14 @@
 set -euo pipefail
 
 # ── Defaults ────────────────────────────────────────────────────────────────
+# See common.sh — paths derive from this script's location in the source tree.
+. "$(dirname "$(readlink -f "$0")")/common.sh"
+
 MODE=""
 REMOTE_HOST=""
 SSH_KEY=""
 CLEAN=0
-SRC_DIR=/opt/tiger/tigervnc
-BUILD_DIR=/opt/tiger/build-viewer
-CACHE_DIR=/opt/tiger/cache   # accepted for parity with goCompile.sh; unused
+BUILD_DIR="$VIEWER_BUILD_DIR"   # viewer builds into its own root
 
 usage() { sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; }
 
