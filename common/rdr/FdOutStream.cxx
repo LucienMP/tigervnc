@@ -105,6 +105,9 @@ size_t FdOutStream::writeFd(const uint8_t* data, size_t length)
 {
   int n;
 
+#ifndef MSG_DONTWAIT
+  // Without MSG_DONTWAIT a zero-timeout select() is the only way to
+  // avoid blocking on an fd that may not be writable.
   do {
     fd_set fds;
     struct timeval tv;
@@ -124,14 +127,20 @@ size_t FdOutStream::writeFd(const uint8_t* data, size_t length)
 
   do {
     // select only guarantees that you can write SO_SNDLOWAT without
-    // blocking, which is normally 1. Use MSG_DONTWAIT to avoid
-    // blocking, when possible.
-#ifndef MSG_DONTWAIT
+    // blocking, which is normally 1.
     n = ::send(fd, (const char*)data, length, 0);
-#else
-    n = ::send(fd, (const char*)data, length, MSG_DONTWAIT);
-#endif
   } while (n < 0 && (errorNumber == EINTR));
+#else
+  // MSG_DONTWAIT already makes the send non-blocking, so the historical
+  // zero-timeout select() before it was a wasted syscall on every flush
+  // attempt; a would-block result simply means "wrote nothing yet".
+  do {
+    n = ::send(fd, (const char*)data, length, MSG_DONTWAIT);
+  } while (n < 0 && (errorNumber == EINTR));
+
+  if (n < 0 && (errorNumber == EAGAIN || errorNumber == EWOULDBLOCK))
+    return 0;
+#endif
 
   if (n < 0)
     throw core::socket_error("write", errorNumber);

@@ -860,10 +860,16 @@ void VNCServerST::startFrameClock()
     return;
   }
 
-  // The first iteration will be just half a frame as we get a very
-  // unstable update rate if we happen to be perfectly in sync with
-  // the application's update rate
-  frameTimer.start(1000/rfb::Server::frameRate/2);
+  // Cold damage: the clock only stops after a full quiet interval, so
+  // reaching here means the screen was idle and this change is a fresh
+  // interaction (a keystroke echo, a pointer click). Fire the first
+  // update immediately instead of waiting — this removes a fixed
+  // ~half-frame (8 ms at 60 Hz) from every first-frame-after-idle
+  // response. The tick handler then paces follow-ups at the full frame
+  // interval, so a continuous stream of damage still runs at frameRate
+  // and the old beat-frequency concern (which applies to the free-
+  // running cadence, not an isolated first tick) does not return.
+  frameTimer.start(0);
 }
 
 void VNCServerST::stopFrameClock()

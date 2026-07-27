@@ -336,4 +336,68 @@ which exercises both backends live including the RX 6400 probe-reject).
 - The auto-probe ordering renderD128→renderD129 works unmodified: the
   encode-less RX 6400 fails at `avcodec_open2`, exactly as designed.
 
-## Phase F — event-driven latency · state: not started
+## Phase F — event-driven latency · state: **COMPLETE**
+
+### What was built
+
+1. **Cold-damage fast path** — `VNCServerST::startFrameClock()` fires
+   the first tick immediately (`start(0)`) instead of waiting half a
+   frame (8 ms at 60 Hz). The clock only stops after a full quiet
+   interval, so reaching that code means the screen was idle and the
+   change is a fresh interaction; follow-up ticks still pace at the
+   frame interval, so continuous damage runs at frameRate and the old
+   beat-frequency concern (a free-running-cadence property) does not
+   return.
+2. **`FdOutStream::writeFd`** — the zero-timeout `select()` before every
+   `send()` was a wasted syscall wherever `MSG_DONTWAIT` exists (the
+   send is already non-blocking); it now runs only on platforms without
+   `MSG_DONTWAIT`, and a would-block send returns 0 as before.
+
+### Deliberately not done (with reasons)
+
+- **µs timer arithmetic**: `core::Timer` is integer-ms end to end; the
+  1000/60 = 16 ms floor makes the free-running clock 62.5 Hz instead of
+  60 — slightly *fast*, which is harmless for latency. Converting the
+  Timer subsystem to µs for a 0.67 ms cadence correction is churn with
+  no user-visible payoff.
+- **Congestion retry timer for the buffered-data case**: verified that
+  `processSocketWriteEvent()` already re-runs
+  `writeFramebufferUpdate()` when the buffer drains, and both event
+  loops register write interest whenever `hasBufferedData()` — the
+  recovery path exists; an extra timer would only add spurious wakeups.
+- **Encode off the event thread**: the larger restructure stays paired
+  with the Phase A pool as future work (also the path to reclaiming the
+  VAAPI sync-wait from Phase E).
+
+### New tooling: `lmpMisc/goMeasureLatency.sh` + `lmpMisc/rfblatency.py`
+
+Brings up Xvnc as a headless display + the x0vncserver under test, then
+a minimal RFB 3.8 client measures damage-to-first-update-byte: per
+trial the frame clock is left to go idle, `xsetroot` flips the root
+colour, and the first FramebufferUpdate byte is timed. The (constant)
+xsetroot spawn cost is inside every trial, so median deltas isolate the
+server change. Takes the binary path as an argument for A/B runs.
+
+### Measured results (30 trials/run, 1280×1024, x0vncserver + Xvnc :7)
+
+| Binary | median | p10 | p90 |
+| --- | --- | --- | --- |
+| PhaseE (before) | 15.6 ms | 14.6 | 16.6 |
+| PhaseF (after) | **7.3 ms** | 6.7 | 9.0 |
+| PhaseF repeat | 7.6 ms | 6.4 | 8.5 |
+
+**−8.3 ms on every first-interaction-after-idle response** — precisely
+the predicted half-frame first-tick wait. The residual ~7 ms is
+xsetroot spawn + X round-trip + damage propagation + capture/encode of
+the 5 MB raw update's first bytes.
+
+`goTestAll.sh`: **16 passed / 0 failed / 1 skipped**; 269/269 unit
+tests; E2E (which exercises the new timer path and writeFd) passes.
+
+### Discoveries
+
+- The frame clock's stopped state is a reliable "user was idle" signal —
+  the fast path needs no new bookkeeping at all.
+- The measured server-side fixed latency (8.3 ms ≈ the half-frame first
+  tick) matched the code-reading prediction almost exactly, validating
+  the Phase F analysis in `README.ai-implement.md`.
