@@ -23,6 +23,12 @@
 #include <vector>
 #include <memory>
 
+#include <atomic>
+#include <condition_variable>
+#include <exception>
+#include <mutex>
+#include <thread>
+
 #include <stdint.h>
 
 #include <core/Region.h>
@@ -117,6 +123,8 @@ namespace rfb {
 
     void writeRectsParallel(const std::vector<core::Rect>& rects,
                             const PixelBuffer* pb);
+    void poolWorkerMain(size_t workerIdx);
+    void workerRun(WorkerContext* ctx);
     void encodeSubRect(WorkerContext* ctx, const core::Rect& rect,
                        const PixelBuffer* pb, rdr::MemOutStream* out,
                        SubRectResult* res);
@@ -209,6 +217,31 @@ namespace rfb {
     // corresponds to the second thread; the main thread uses the
     // primary encoders[]/offsetPixelBuffer/convertedPixelBuffer members.
     std::vector<std::unique_ptr<WorkerContext>> workers;
+
+    // Persistent encode-thread pool, started lazily on the first
+    // parallel update. Workers sleep until poolGeneration is bumped,
+    // drain the shared claim counter, then report completion; see
+    // writeRectsParallel() and poolWorkerMain().
+    std::vector<std::thread> poolThreads;
+    std::mutex poolMutex;
+    std::condition_variable poolWakeCV;
+    std::condition_variable poolDoneCV;
+    uint64_t poolGeneration;
+    size_t poolParticipants;
+    int poolPending;
+    bool poolShutdown;
+
+    // Per-generation shared work state: written by the main thread
+    // before the generation bump, read-only while workers run.
+    const std::vector<core::Rect>* poolRects;
+    const PixelBuffer* poolPb;
+    std::atomic<size_t> poolNextIdx;
+    std::exception_ptr poolExc;
+    std::mutex poolExcMutex;
+
+    // Grow-only, reused across updates to avoid per-update allocation.
+    std::vector<SubRectResult> parallelResults;
+    std::vector<std::unique_ptr<rdr::MemOutStream>> parallelBuffers;
   };
 
 }

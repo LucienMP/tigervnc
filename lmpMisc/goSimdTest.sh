@@ -41,7 +41,17 @@ for l in rfbclient rfbserver rfb rdr network core; do
 done
 
 TESTS=("${@:-}")
-[ -z "${TESTS[0]:-}" ] && TESTS=(encsimd_test tightpal_test analyse_test)
+[ -z "${TESTS[0]:-}" ] && TESTS=(encsimd_test tightpal_test analyse_test roundtrip_test)
+
+# System libraries the static archives reference. Resolved one module at
+# a time so a missing optional module (e.g. libva on a headless builder)
+# degrades to "not linked" instead of emptying the whole list.
+SYSLIBS=""
+for mod in libjpeg zlib pixman-1 gnutls nettle hogweed gmp libva libva-drm \
+           libavcodec libavutil libswscale; do
+  SYSLIBS+=" $(pkg-config --libs "$mod" 2>/dev/null || true)"
+done
+SYSLIBS+=" -lpam"
 
 fails=0
 for t in "${TESTS[@]}"; do
@@ -53,7 +63,7 @@ for t in "${TESTS[@]}"; do
     -I"$SRC_DIR/common" -I"$BLD" \
     -DHAVE_CONFIG_H \
     "$src" "${LIBS[@]}" \
-    $(pkg-config --libs libjpeg zlib 2>/dev/null) \
+    $SYSLIBS \
     -lpthread \
     -o "$OUTDIR/$t"
 

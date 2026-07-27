@@ -63,7 +63,8 @@ static const TightConf conf[10] = {
 };
 
 TightEncoder::TightEncoder(SConnection* conn_) :
-  Encoder(conn_, encodingTight, EncoderPlain, 256)
+  Encoder(conn_, encodingTight, EncoderPlain, 256),
+  fixedStreamId(-1)
 {
   setCompressLevel(-1);
 }
@@ -166,7 +167,7 @@ void TightEncoder::writeIndexedRect(const PixelBuffer* pb, const Palette& palett
 
 void TightEncoder::writeFullColourRect(const PixelBuffer* pb)
 {
-  const int streamId = 0;
+  const int streamId = (fixedStreamId >= 0) ? fixedStreamId : 0;
 
   rdr::OutStream* os;
   rdr::OutStream* zos;
@@ -288,7 +289,7 @@ void TightEncoder::writeMonoRect(int width, int height,
 {
   rdr::OutStream* os;
 
-  const int streamId = 1;
+  const int streamId = (fixedStreamId >= 0) ? fixedStreamId : 1;
   T pal[2];
 
   int length;
@@ -371,7 +372,7 @@ void TightEncoder::writeIndexedRect(int width, int height,
 {
   rdr::OutStream* os;
 
-  const int streamId = 2;
+  const int streamId = (fixedStreamId >= 0) ? fixedStreamId : 2;
   T pal[256];
 
   rdr::OutStream* zos;

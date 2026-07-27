@@ -35,6 +35,15 @@ namespace rfb {
 
     void setCompressLevel(int level) override;
 
+    // Bind this encoder instance to a single Tight zlib stream ID, used
+    // for every rect type it encodes (-1 restores the legacy per-filter
+    // streams 0/1/2). The stream ID is declared per rect on the wire, so
+    // instances bound to different streams can encode concurrently as
+    // long as each stream's output reaches the wire in the order it was
+    // compressed. Once an instance has encoded anything for a connection
+    // its binding must never change, or the client's zlib state diverges.
+    void setStreamId(int id) { fixedStreamId = id; }
+
     void writeRect(const PixelBuffer* pb,
                    const Palette& palette) override;
     void writeSolidRect(int width, int height, const PixelFormat& pf,
@@ -68,6 +77,7 @@ namespace rfb {
     rdr::MemOutStream memStream;
 
     int idxZlibLevel, monoZlibLevel, rawZlibLevel;
+    int fixedStreamId;
   };
 
 }

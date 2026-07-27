@@ -78,6 +78,10 @@ static core::IntParameter encodeThreads("EncodeThreads",
 static const int SubRectMaxArea = 65536;
 static const int SubRectMaxWidth = 2048;
 
+// Minimum number of sub-rectangles per thread before an update is worth
+// encoding in parallel; below this the update stays serial.
+static const size_t MinParallelRectsPerThread = 2;
+
 // The size in pixels of either side of each block tested when looking
 // for solid blocks.
 static const int SolidSearchBlock = 16;
@@ -215,6 +219,14 @@ EncodeManager::EncodeManager(SConnection* conn_)
 
   vaapiLogCapabilities();
 
+  poolGeneration = 0;
+  poolParticipants = 0;
+  poolPending = 0;
+  poolShutdown = false;
+  poolRects = nullptr;
+  poolPb = nullptr;
+  poolNextIdx.store(0);
+
   if (nThreads > 1) {
     vlog.info("Using %d threads for encoding", nThreads);
     // The main thread uses the primary encoders[] set, so we only need
@@ -223,6 +235,22 @@ EncodeManager::EncodeManager(SConnection* conn_)
       std::unique_ptr<WorkerContext> ctx(new WorkerContext);
       createEncoderSet(ctx->encoders, conn);
       workers.push_back(std::move(ctx));
+    }
+
+    // Bind each Tight encoder instance to a fixed wire stream for the
+    // lifetime of the connection: the primary set (used by the serial
+    // path and by the main thread's share of parallel updates) always
+    // uses stream 0, and worker i uses stream i+1. The stream ID is
+    // declared per rect, so serial and parallel updates can mix freely
+    // on one connection without two deflate contexts ever feeding the
+    // same client-side inflate stream. Tight has only 4 streams, so
+    // only workers 0-2 get one; writeRectsParallel() never lets later
+    // workers encode when Tight is active.
+    static_cast<TightEncoder*>(encoders[encoderTight])->setStreamId(0);
+    for (size_t i = 0; i < workers.size() && i < 3; i++) {
+      TightEncoder* te =
+        static_cast<TightEncoder*>(workers[i]->encoders[encoderTight]);
+      te->setStreamId((int)i + 1);
     }
   }
 
@@ -245,6 +273,16 @@ EncodeManager::EncodeManager(SConnection* conn_)
 
 EncodeManager::~EncodeManager()
 {
+  // Shut down the persistent pool before tearing anything else down;
+  // the workers reference the worker contexts and encoder sets.
+  {
+    std::lock_guard<std::mutex> lock(poolMutex);
+    poolShutdown = true;
+  }
+  poolWakeCV.notify_all();
+  for (std::thread& t : poolThreads)
+    t.join();
+
   logStats();
 
   delete h264Encoder;
@@ -1070,21 +1108,33 @@ void EncodeManager::writeRects(const core::Region& changed,
     }
   }
 
-  // Tight (zlib streams 0–3) and ZRLE maintain a single continuous zlib
-  // compressor state that the client's decompressor must mirror exactly.
-  // Parallel workers each have their own independent zlib context, so
-  // stitching their outputs together would present the client with
-  // interleaved data from different zlib sessions — not a valid stream.
-  // Fall back to serial encoding whenever any active encoder is stateful.
-  bool statefulEncoder = false;
+  // ZRLE maintains a single continuous zlib stream with no stream IDs
+  // or reset flags on the wire, so its output can only ever come from
+  // one compressor context — it must stay serial. Tight used to be
+  // serialised for the same reason, but each Tight encoder instance is
+  // now bound to its own wire stream for the connection's lifetime (see
+  // the constructor), which makes parallel Tight encoding produce valid
+  // streams. Small updates stay serial: threading overhead isn't worth
+  // it below a couple of sub-rects per thread.
+  bool zrleActive = false;
+  bool tightActive = false;
   for (int enc : activeEncoders) {
-    if (enc == encoderTight || enc == encoderZRLE) {
-      statefulEncoder = true;
-      break;
-    }
+    if (enc == encoderZRLE)
+      zrleActive = true;
+    if (enc == encoderTight)
+      tightActive = true;
   }
 
-  if (nThreads <= 1 || statefulEncoder) {
+  // Effective parallelism: with Tight active at most 4 encoders can run
+  // (one per wire stream), however many threads are configured — the
+  // work gate must reflect that or mid-size updates go serial for no
+  // reason on high thread counts.
+  size_t effThreads = (size_t)nThreads;
+  if (tightActive && effThreads > 4)
+    effThreads = 4;
+
+  if (nThreads <= 1 || zrleActive ||
+      subRects.size() < effThreads * MinParallelRectsPerThread) {
     for (rect = subRects.begin(); rect != subRects.end(); ++rect)
       writeSubRect(*rect, pb);
   } else {
@@ -1309,54 +1359,128 @@ void EncodeManager::commitSubRect(const SubRectResult& res,
     conn->getOutStream()->length() - beforeLength;
 }
 
+// Claim loop shared by the main thread (ctx == nullptr, primary encoder
+// set) and the pool workers. ORDERING INVARIANT — load-bearing for Tight:
+// fetch_add hands each thread a monotonically increasing sequence of
+// indices which it processes in claim order, and commitSubRect() below
+// runs in index order, so every Tight zlib stream's bytes reach the wire
+// in exactly the order its encoder produced them. Replacing this scheme
+// with anything that can give a thread an index lower than one it has
+// already encoded (work stealing from deques, LIFO queues, ...) would
+// silently corrupt the client's zlib state.
+void EncodeManager::workerRun(WorkerContext* ctx)
+{
+  try {
+    size_t i, n;
+
+    n = poolRects->size();
+    while ((i = poolNextIdx.fetch_add(1)) < n)
+      encodeSubRect(ctx, (*poolRects)[i], poolPb,
+                    parallelBuffers[i].get(), &parallelResults[i]);
+  } catch (...) {
+    std::lock_guard<std::mutex> lock(poolExcMutex);
+    if (!poolExc)
+      poolExc = std::current_exception();
+  }
+}
+
+void EncodeManager::poolWorkerMain(size_t workerIdx)
+{
+  uint64_t lastGen = 0;
+
+  for (;;) {
+    {
+      std::unique_lock<std::mutex> lock(poolMutex);
+      poolWakeCV.wait(lock, [&]{ return poolShutdown ||
+                                        poolGeneration != lastGen; });
+      if (poolShutdown)
+        return;
+      lastGen = poolGeneration;
+      // Workers past the participation cap (e.g. beyond the four Tight
+      // streams) skip this generation entirely; they were not counted
+      // in poolPending.
+      if (workerIdx >= poolParticipants)
+        continue;
+    }
+
+    workerRun(workers[workerIdx].get());
+
+    {
+      std::lock_guard<std::mutex> lock(poolMutex);
+      if (--poolPending == 0)
+        poolDoneCV.notify_one();
+    }
+  }
+}
+
 void EncodeManager::writeRectsParallel(const std::vector<core::Rect>& rects,
                                        const PixelBuffer* pb)
 {
   size_t n = rects.size();
+  size_t participants;
 
   if (n == 0)
     return;
 
-  std::vector<SubRectResult> results(n);
-  std::vector<std::unique_ptr<rdr::MemOutStream>> buffers(n);
-  for (size_t i = 0; i < n; i++)
-    buffers[i].reset(new rdr::MemOutStream());
-
-  std::atomic<size_t> nextIdx(0);
-  std::exception_ptr workerExc;
-  std::mutex excMutex;
-
-  auto work = [&](WorkerContext* ctx) {
-    try {
-      size_t i;
-      while ((i = nextIdx.fetch_add(1)) < n)
-        encodeSubRect(ctx, rects[i], pb, buffers[i].get(), &results[i]);
-    } catch (...) {
-      std::lock_guard<std::mutex> lock(excMutex);
-      if (!workerExc)
-        workerExc = std::current_exception();
+  // Tight has only four zlib streams on the wire: the main thread owns
+  // stream 0 and workers 0-2 own streams 1-3 (bound in the constructor),
+  // so at most three workers may take part when Tight is active.
+  participants = workers.size();
+  for (int enc : activeEncoders) {
+    if (enc == encoderTight) {
+      if (participants > 3)
+        participants = 3;
+      break;
     }
-  };
+  }
 
-  // Launch one thread per extra worker context, then let the main thread
-  // participate using the primary encoder set.
-  std::vector<std::thread> threads;
-  threads.reserve(workers.size());
-  for (std::unique_ptr<WorkerContext>& w : workers)
-    threads.emplace_back(work, w.get());
+  // Grow-only result/buffer storage, reused across updates.
+  if (parallelResults.size() < n)
+    parallelResults.resize(n);
+  while (parallelBuffers.size() < n)
+    parallelBuffers.emplace_back(new rdr::MemOutStream());
+  for (size_t i = 0; i < n; i++)
+    parallelBuffers[i]->clear();
 
-  work(nullptr);
+  // Start the persistent pool threads on first use.
+  if (poolThreads.empty()) {
+    poolThreads.reserve(workers.size());
+    for (size_t i = 0; i < workers.size(); i++)
+      poolThreads.emplace_back(&EncodeManager::poolWorkerMain, this, i);
+  }
 
-  for (std::thread& t : threads)
-    t.join();
+  poolRects = &rects;
+  poolPb = pb;
+  poolNextIdx.store(0);
+  poolExc = nullptr;
 
-  if (workerExc)
-    std::rethrow_exception(workerExc);
+  {
+    std::lock_guard<std::mutex> lock(poolMutex);
+    poolParticipants = participants;
+    poolPending = (int)participants;
+    poolGeneration++;
+  }
+  poolWakeCV.notify_all();
+
+  // The main thread takes part with the primary encoder set (Tight
+  // stream 0).
+  workerRun(nullptr);
+
+  {
+    std::unique_lock<std::mutex> lock(poolMutex);
+    poolDoneCV.wait(lock, [&]{ return poolPending == 0; });
+  }
+
+  // A worker exception means some deflate context may have advanced past
+  // data that will never reach the wire, so the connection must go down
+  // with the rethrow — do not catch and carry on.
+  if (poolExc)
+    std::rethrow_exception(poolExc);
 
   // Emit the encoded sub-rectangles in their original order so the
   // protocol stream matches the serial encoder exactly.
   for (size_t i = 0; i < n; i++)
-    commitSubRect(results[i], buffers[i].get());
+    commitSubRect(parallelResults[i], parallelBuffers[i].get());
 }
 
 bool EncodeManager::checkSolidTile(const core::Rect& r,
