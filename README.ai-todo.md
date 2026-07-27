@@ -8,7 +8,7 @@ Branch: `speedups-rebased` — the 23 acceleration commits replayed onto current
 `master` (post rfb client/server library split), plus the `lmpMisc` tooling.
 **Not pushed.**
 
-Last reviewed: 2026-07-27.
+Last reviewed: 2026-07-28.
 
 ---
 
@@ -324,6 +324,116 @@ correct encoding gets picked. What actually needs validation:
 Budget real testing time for exercising `encoderBitmap`/`encoderIndexed` for
 the first time, not just the heuristic arithmetic — that's the highest-risk
 part of this item.
+
+---
+
+## 7. Deferred: adaptive hybrid encoder — content-aware region routing
+
+**Sequencing: deliberately last.** This is scheduled *after* every phase in
+`README.ai-implement.md` (0, A–L) completes. It depends on Phase 0 (round-trip harness), Phase A
+(ordered-commit + worker machinery), and Phase J (video backend/session management); it benefits
+from Phase K (HEVC/AV1 regions) and Phase D item 4 (quant-table cache). Analysis date 2026-07-28,
+line numbers verified against `640356e1` — **re-check before patching, they will drift.**
+
+### 7.1 The gap
+
+TigerVNC is already content-adaptive *spatially*: `analyseRect()` classifies every ≤64K-pixel
+subrect (solid → 1 px, 2-colour → mono filter, ≤256 colours → palette+zlib, photographic → JPEG;
+switch at `EncodeManager.cxx:1151-1169`). But nothing is adaptive *temporally* — no code anywhere
+tracks how a region behaves over time — and the H.264 mode is all-or-nothing: when the client
+prefers encoding 50, the **entire framebuffer** becomes one full-screen video rect per update
+(gate at `EncodeManager.cxx:473-485`, `fullRect` at `:538`), with no damage heuristic and no
+per-region decision.
+
+The pain case is mixed content: video playing in one window while text is edited in another.
+Pure Tight turns the video window into a JPEG-rect firehose (CPU + bytes); pure H.264 makes all
+text 4:2:0-smeared. A hybrid gets sharp lossless text *and* efficient motion simultaneously.
+
+Prior art: RDP's mixed-mode graphics (MS-RDPEGFX) routes regions to different codecs; KasmVNC
+does per-block change-frequency quality treatment; Chrome Remote Desktop streams whole-frame
+VP8/9 with lossless refresh. Nothing in the TigerVNC lineage does region routing.
+
+### 7.2 Why this is cheaper than it looks — the machinery already exists
+
+| Enabler | Where | State |
+| --- | --- | --- |
+| Multi-region H.264 decode | `H264Decoder.cxx:25` (`MAX_H264_INSTANCES 64`), `:124-133` | The stock decoder already keeps up to 64 **per-rect** decode contexts keyed by rect geometry. Multi-region video is protocol-legal and stock-viewer-decodable today; the server just never sends more than one full-screen rect. |
+| Per-context reset flags | `H264Decoder.cxx:40-43`, encoder mirror `H264Encoder.cxx:43-44` | `resetContext=0x1` exists on the wire but the encoder never uses it (`H264Encoder.cxx:240` — `(void)resetContext;`). This is the tool for retiring a region's context cleanly. |
+| Per-block change signal | `ComparingUpdateTracker.cxx:158-236` | `compare()` already walks every damaged 64-px block every frame, for both Xvnc and x0vncserver (`VNCServerST::writeUpdate` `:892-931`). A churn counter is a few lines in a loop that already runs — the signal is nearly free. (~510 counter bytes per 1080p screen at one byte per 64×64 block.) |
+| Content-class signal | `writeSubRect` (`EncodeManager.cxx:1095-1179`) | `analyseRect`'s outcome (palette vs photographic) is computed per subrect anyway — it can be recorded per block at zero extra scan cost. |
+| Exit cleanup | `lossyRegion`/`pendingRefreshRegion` (`EncodeManager.cxx:855-861`), idle refresh (`:431-443`, `RecentChangeTimeout=50` at `:88`) | The lossless-refresh machinery that upgrades lossy areas when things go quiet already exists; a video region that cools down gets its sharp repaint through existing code. |
+| Activity-model precedent | `PollingManager` X4 work (dead behind XDamage, `XDesktop.cxx:230-232`) | The per-tile activity-weighting *idea* was already validated on this branch; the concept transfers, the code does not. |
+| CopyRect exclusion | `ComparingUpdateTracker.cxx:77-79` | Copies are replayed into `oldFb`, not compared — so Xvnc scrolling via CopyRect naturally does not count as churn. |
+
+### 7.3 Stage M1 — adaptive per-rect quality (no protocol change, stock-compatible)
+
+Route by churn only, within the existing Tight/JPEG encoding. Any client that speaks Tight-JPEG
+benefits; none can tell the difference.
+
+1. **Churn map**: per-64×64-block `uint8` counters stored alongside `oldFb` in
+   `ComparingUpdateTracker`; on block change `c = min(15, c+2)`, decay `c -= 1` per frame tick.
+   Two thresholds for hysteresis (enter hot ≥ 6, exit < 2) so quality doesn't pump visibly.
+2. **Application**: in `writeSubRect`/`encodeSubRect` (both — they must stay mirrored, same rule
+   as the §6.3 fix), when a JPEG-selected rect lies mostly in hot blocks, drop its effective
+   quality ~2 levels and force 4:2:0; static rects keep the client-requested quality.
+   Hook: `prepareEncoders` sets per-connection quality once per update
+   (`EncodeManager.cxx:734-741`); a per-rect override is a `setQualityLevel()` call around
+   `writeRect` (it just stores ints — cheap) with restore after. Phase D item 4 (quant-table cache
+   keyed by quality) must land first or this re-triggers the per-rect quant recompute cost.
+3. **Cleanup**: nothing new — hot JPEG rects already enter `lossyRegion` (`:855-861`) and the
+   existing idle refresh repaints them lossless when they cool.
+
+### 7.4 Stage M2 — regional video contexts
+
+1. **Region formation**: coalesce hot blocks into bounding boxes (row-scan blob merge is adequate
+   at 30×17 grid granularity for 1080p). Stabilize aggressively: align out to 64 px, **expand
+   eagerly, shrink lazily** (~1 s), cap concurrent regions at 2-4 by merging nearest pairs.
+   Geometry stability is the whole game — every geometry change allocates a fresh decoder context
+   and forces an IDR.
+2. **The anti-misclassification device — require *photographic*, not just *hot***: scrolling text
+   is high-churn but analyses as palette content. Gate video candidacy on churn **AND** the
+   recorded `analyseRect` class (§7.2 row 4): only blocks that are both hot and photographic
+   enter a video region. Scrolling code stays palette → stays Tight → stays sharp. This single
+   rule kills the classic hybrid-encoder failure mode.
+3. **Emission**: in `doUpdate`, replace the binary gate (`:473-485`): for each active motion
+   region write a video rect (own `H264Encoder` instance per region, map rect→encoder), then
+   `changed.assign_subtract(regions)` and fall through to normal `writeRects` for the rest.
+   Cursor path unchanged. H.264 regions work with **stock viewers**; HEVC/AV1 regions (better
+   ratio) need the in-tree client after Phase K.
+4. **Context lifecycle**: on region exit — final frame, then lossless refresh via
+   `pendingRefreshRegion`, then free the encoder. Use the currently-unused `resetContext` flag
+   (§7.2 row 2) so the decoder can retire the context too; without that, region churn leaks
+   decoder slots toward the 64 cap (`MAX_H264_INSTANCES`) and only `resetAllContexts` (a full
+   video reset) reclaims them.
+5. **Session limits**: each region is a hardware encode session. Consumer NVENC has historically
+   capped concurrent sessions (single digits); VA-API contexts are cheaper but not free. The 2-4
+   region cap is a hardware constraint, not just tidiness — Phase J's backend layer should own
+   session accounting.
+6. **Congestion interplay (open question)**: today's `Congestion` model measures per-update
+   bursts bracketed by RTT-ping fences (`VNCSConnectionST.cxx:1078-1082`); steady video bitrate
+   changes the traffic shape. Verify window behaviour under sustained streams before enabling by
+   default; a video region that keeps the pipe constantly half-full may starve the Tight rects'
+   burst headroom.
+
+### 7.5 Risks (beyond the above)
+
+- **Flapping** despite hysteresis (e.g. intermittent animation) → visible quality oscillation;
+  tune thresholds against real workloads, not synthetic ones.
+- **Double-machinery cost**: both the video and Tight paths active per frame; the win is bytes
+  and *net* CPU, but the floor cost rises — measure on the small-update path (a 2-region setup
+  must not slow pure-typing workloads).
+- **Testing surface**: region lifecycle × codec × backend × client-capability is a real matrix;
+  lean on the Phase 0 harness for the wire-level half.
+
+### 7.6 Verification plan
+
+- Classifier unit test (new `lmpMisc/` harness, standard pattern): synthetic damage sequences →
+  expected region sets, hysteresis timing, photographic-gate behaviour.
+- Round-trip harness extension: multi-rect video updates decode correctly; forced region churn
+  past 64 geometries must not corrupt (context-exhaustion test).
+- Live A/B on the video-in-window + typing workload: bytes/s, CPU, and text-sharpness screenshot
+  compare vs pure-Tight and pure-H.264 modes. Success = strictly between the two on bytes/CPU
+  with text sharpness equal to pure-Tight.
 
 ---
 
