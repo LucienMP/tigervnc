@@ -163,15 +163,19 @@ else
            "$PERF/encperf" $(cat "$ENC_ARGS_FILE") "$ENC_CAPTURE"
 fi
 
-if [ -x "$PERF/fbperf" ]; then
-  # fbperf opens a window, so it needs a display to draw into.
-  if [ -n "${DISPLAY:-}" ]; then
-    run_test "fbperf" "$LOGDIR/fbperf.log" "$PERF/fbperf"
-  else
-    skip "fbperf" "no DISPLAY set"
-  fi
+# fbperf needs FLTK, so it only exists in a BUILD_VIEWER=ON tree — usually
+# the separate viewer build, not the server one.
+FBPERF=""
+for cand in "$PERF/fbperf" "$VIEWER_BUILD_DIR/tests/perf/fbperf"; do
+  [ -x "$cand" ] && { FBPERF="$cand"; break; }
+done
+if [ -z "$FBPERF" ]; then
+  skip "fbperf" "not built — ./goCompileViewer.sh --local, then build the fbperf target"
+elif [ -z "${DISPLAY:-}" ]; then
+  # It opens a real window, so it needs a display to draw into.
+  skip "fbperf" "no DISPLAY set"
 else
-  skip "fbperf" "not built — needs -DBUILD_VIEWER=ON (./goCompileViewer.sh)"
+  run_test "fbperf" "$LOGDIR/fbperf.log" "$FBPERF"
 fi
 
 # ── 4. End-to-end ───────────────────────────────────────────────────────────
