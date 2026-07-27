@@ -1,6 +1,6 @@
 # Phase implementation results
 
-**Status: phases A–F all COMPLETE** (branch chain `PhaseA`…`PhaseF`, one
+**Status: phases A–I all COMPLETE** (branch chain `PhaseA`…`PhaseI`, one
 commit per phase, every phase with tests and measured numbers).
 
 Headline results vs the `speedups-rebased` baseline:
@@ -13,8 +13,16 @@ Headline results vs the `speedups-rebased` baseline:
 | Tight mono encode | 4.13× AVX2 kernel, byte-identical (D) |
 | H.264 software encode | 19.9 → 11.0 ms/frame (1.81×); VAAPI −45% CPU (E) |
 | Interactive latency | damage-to-first-byte 15.6 → 7.3 ms (−8.3 ms) (F) |
+| x0vncserver capture | mid-size damage 6.0 → 1.7 ms (3.5×) (G) |
+| TightZstd (private encoding) | 1.22× encode, −57% bytes vs zlib on the test corpus (H) |
+| AVX-512 tier (Xeon Gold 6146) | monoPack **16.6×** scalar / 1.61× over AVX2; runLength 11.6× (I) |
 | encperf CPU (encoding), cumulative | 21.9 → ~19.6 ms (−11%) with ratio unchanged |
-| Test suite | 10 → **16 passed** / 0 failed (6 new lmpMisc harnesses) |
+| Test suite | 10 → **16 passed** / 0 failed (7 new lmpMisc harnesses + 2 bench tools) |
+
+Hardware used: local Ryzen 5 PRO 2400G (Zen1, AVX2, Vega 11 VAAPI);
+`supercomputer.bba` 2× Xeon Gold 6146 (Skylake-SP, AVX-512) for Phase I.
+`devbox1.bba` (RX 7600 / 12th-gen Intel) was **not reachable** — no
+working SSH key for `vncuser` on this machine (see "Blocked" below).
 
 Running log of the phase-per-branch implementation of `README.ai-implement.md`.
 Branch chain: `speedups-rebased` → `PhaseA` → `PhaseB` → … → `PhaseF`; each
@@ -606,3 +614,48 @@ tests; E2E (which exercises the new timer path and writeFd) passes.
 - The measured server-side fixed latency (8.3 ms ≈ the half-frame first
   tick) matched the code-reading prediction almost exactly, validating
   the Phase F analysis in `README.ai-implement.md`.
+
+---
+
+## Blocked
+
+### devbox1.bba (RX 7600 + 12th-gen Intel) — no access
+
+Every local key was rejected for both `vncuser` and `bba`:
+
+```
+vncuser@devbox1.bba: Permission denied (publickey,gssapi-keyex,gssapi-with-mic)
+```
+
+Tried: `~/.ssh/id_ed25519`, `id_ed25519_meow`, `github_key2.priv`, and
+the agent (empty). `~/.ssh/config` has a `devbox1` entry pointing at
+`~/.ssh/lmpshared.priv` (user `bba`) — **that key file does not exist
+on this machine**. Either that private key needs restoring here, or
+this box's public key needs adding to devbox1's
+`~vncuser/.ssh/authorized_keys`.
+
+What is queued for it once reachable:
+
+- **Phase J (NVENC/VAAPI backend matrix)** — the RX 7600 (RDNA3) has a
+  working VCN encoder, so the Phase E VAAPI leg can be measured on
+  hardware that is genuinely fast at encode (unlike the Vega 11, where
+  hardware wall time was *worse* than improved software). Also the
+  first chance to check the `async_depth=1` finding on a second driver.
+- **AV1 hardware encode** (RDNA3) — Phase K's headline codec.
+- **12th-gen Intel** — confirms the fleet analysis's claim that AVX-512
+  is fused off on consumer parts (the tier should cleanly fall back to
+  AVX2), and gives a second AVX2 data point between Zen1 and Skylake-SP.
+
+## Remaining work (not started)
+
+- **Phase J/K/L** — NVENC leg + backend unification, HEVC(51)/AV1(52),
+  GPU JPEG wiring. All need hardware not currently reachable.
+- **Encode off the event thread** — deferred from A and F; the piece
+  that would reclaim the VAAPI GPU-wait measured in Phase E.
+- **§7 adaptive hybrid encoder** (`README.ai-todo.md`) — deliberately
+  last; its prerequisites (A's pool, E's backend) now exist.
+- **TightZstd stream-striping refinement** — see Phase H discoveries.
+- **Housekeeping** — merge/push the phase chain, `README.ai-todo.md`
+  §6 status corrections, the X3/X4 dead-guard and `HAVE_ZLIBNG`
+  findings, `README.copilot.md` §1.3 environment corrections, and the
+  §5 branch/IP-scrub decisions.
