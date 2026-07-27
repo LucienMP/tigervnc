@@ -80,6 +80,16 @@ PKGS=(
   libva-devel libva-utils libdrm-devel mesa-libgbm-devel libepoxy-devel
   mesa-dri-drivers mesa-va-drivers-freeworld
 
+  # autotools macros for the xorg-server 21.1.23 build.
+  # NOT covered by `dnf builddep xorg-x11-server` below: Fedora's xorg-server
+  # builds with meson now, so its BuildRequires dropped the autotools-era
+  # macro packages. We still build 21.1.23 the autotools way (autoreconf +
+  # ./configure), so these are needed explicitly or autoreconf dies with
+  # "must install xorg-macros/font-util ... before running autoconf".
+  xorg-x11-util-macros     # xorg-macros.m4
+  xorg-x11-font-utils      # fontutil.m4  (configure.ac: font-util >= 1.1)
+  xtrans-devel             # xtrans.m4 + X transport headers
+
   # runtime needed to start / test Xvnc
   xkeyboard-config xkbcomp xorg-x11-fonts-misc
 
@@ -98,6 +108,10 @@ dnf install -y "${PKGS[@]}"
 # Xvnc is built by patching and compiling xorg-server itself, so it needs the
 # full xorg-server build dependency set. Pulling them via builddep avoids
 # enumerating ~40 -devel packages by hand.
+#
+# Note this does NOT cover the autotools macro packages (see section 3) —
+# Fedora's xorg-server is a meson build, so builddep gives the library deps
+# but not the m4 macros our autotools build of 21.1.23 needs.
 echo "==> Installing xorg-x11-server build dependencies (for Xvnc)..."
 dnf builddep -y xorg-x11-server
 

@@ -124,7 +124,12 @@ else
   echo "    Cached: $CACHE_DIR/$XSERVER_TAR"
 fi
 
-if [ "$CLEAN" = "1" ] || [ ! -f "$XSERVER_BUILD/configure" ]; then
+# NB: key the "already set up" test on config.status, not configure. The
+# xorg-server release tarball ships a pre-generated configure, so testing for
+# that would treat a tree whose autoreconf died as fully configured and skip
+# the setup forever. config.status only exists once ./configure has actually
+# completed.
+if [ "$CLEAN" = "1" ] || [ ! -f "$XSERVER_BUILD/config.status" ]; then
   step "Phase B — Unpack and merge source trees"
   # 1. Lay down TigerVNC's hw/vnc skeleton first.
   mkdir -p "$BUILD_DIR/unix"
@@ -137,7 +142,13 @@ if [ "$CLEAN" = "1" ] || [ ! -f "$XSERVER_BUILD/configure" ]; then
   patch -d "$XSERVER_BUILD" -p1 < "$SRC_DIR/unix/xserver21.patch"
 
   step "Phase B — autoreconf"
-  ( cd "$XSERVER_BUILD" && autoreconf -fiv 2>&1 | tail -5 )
+  if ! ( cd "$XSERVER_BUILD" && autoreconf -fiv > /tmp/autoreconf.$$.log 2>&1 ); then
+    echo "ERROR: autoreconf failed:"
+    tail -15 /tmp/autoreconf.$$.log
+    rm -f /tmp/autoreconf.$$.log
+    die "Phase B setup aborted (missing autotools/xorg-macros?)"
+  fi
+  rm -f /tmp/autoreconf.$$.log
 
   step "Phase B — ./configure"
   ( cd "$XSERVER_BUILD" && ./configure \
@@ -177,21 +188,34 @@ fi
 # render, randr, ...). A make confined to hw/vnc cannot build ../../fb/libfb.la
 # etc.; those come only from recursing the xserver top. Guarded so incremental
 # rebuilds skip straight to the fast hw/vnc make.
-# NB: the `|| true` guards against grep exiting 1 on a clean (no-match) build,
-# which under `set -e -o pipefail` would otherwise abort before "Done".
-step "Phase B — make xserver support libs"
-if [ "$CLEAN" = "1" ] || [ ! -f "$XSERVER_BUILD/fb/libfb.la" ]; then
-  ( cd "$XSERVER_BUILD" && make -j"$NPROC" \
+#
+# Output goes to a log and only the interesting lines are echoed. Failures are
+# reported from make's own exit status rather than being inferred from the
+# filtered output, so a broken build cannot reach "Done" looking healthy.
+run_make() {
+  local dir="$1" what="$2" filter="$3" log="/tmp/make-${what// /_}.$$.log"
+  local rc=0
+  ( cd "$dir" && make -j"$NPROC" \
       TIGERVNC_SRCDIR="$SRC_DIR" \
       CPPFLAGS="-I$SRC_DIR/common -I$SRC_DIR/unix/common" \
-      2>&1 | grep -E 'error:|Error' | tail -20 ) || true
+      > "$log" 2>&1 ) || rc=$?
+  grep -E "$filter" "$log" | tail -20 || true
+  if [ "$rc" -ne 0 ]; then
+    echo "ERROR: make failed in $dir (exit $rc); last errors:"
+    grep -E 'error:|Error [0-9]' "$log" | tail -15 || tail -15 "$log"
+    rm -f "$log"
+    die "$what build failed"
+  fi
+  rm -f "$log"
+}
+
+step "Phase B — make xserver support libs"
+if [ "$CLEAN" = "1" ] || [ ! -f "$XSERVER_BUILD/fb/libfb.la" ]; then
+  run_make "$XSERVER_BUILD" "xserver support libs" 'error:|Error [0-9]'
 fi
 
 step "Phase B — make Xvnc"
-( cd "$VNC_BUILD" && make -j"$NPROC" \
-    TIGERVNC_SRCDIR="$SRC_DIR" \
-    CPPFLAGS="-I$SRC_DIR/common -I$SRC_DIR/unix/common" \
-    2>&1 | grep -E 'error:|CXXLD|CC |CXX |Xvnc\b' | tail -20 ) || true
+run_make "$VNC_BUILD" "Xvnc" 'error:|CXXLD|Xvnc$'
 
 # ── Summary ─────────────────────────────────────────────────────────────────
 step "Done"
