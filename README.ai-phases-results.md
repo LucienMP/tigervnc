@@ -1,5 +1,21 @@
 # Phase implementation results
 
+**Status: phases A–F all COMPLETE** (branch chain `PhaseA`…`PhaseF`, one
+commit per phase, every phase with tests and measured numbers).
+
+Headline results vs the `speedups-rebased` baseline:
+
+| Win | Measurement |
+| --- | --- |
+| Parallel Tight encoding unlocked | 1.67× wall @4T on full-screen updates, bytes +0.01% (A) |
+| Region temporaries / bulk merges | 2.5× / 4.5×; encperf −7.7% (B) |
+| Solid detection | 1.79–2.56× on solid workloads, bit-identical (C) |
+| Tight mono encode | 4.13× AVX2 kernel, byte-identical (D) |
+| H.264 software encode | 19.9 → 11.0 ms/frame (1.81×); VAAPI −45% CPU (E) |
+| Interactive latency | damage-to-first-byte 15.6 → 7.3 ms (−8.3 ms) (F) |
+| encperf CPU (encoding), cumulative | 21.9 → ~19.6 ms (−11%) with ratio unchanged |
+| Test suite | 10 → **16 passed** / 0 failed (6 new lmpMisc harnesses) |
+
 Running log of the phase-per-branch implementation of `README.ai-implement.md`.
 Branch chain: `speedups-rebased` → `PhaseA` → `PhaseB` → … → `PhaseF`; each
 branch contains all previous phases. Machine: Ryzen 5 PRO 2400G (4C/8T),
