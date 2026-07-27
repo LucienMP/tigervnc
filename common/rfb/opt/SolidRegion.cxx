@@ -14,6 +14,7 @@
 
 #include <rfb/PixelBuffer.h>
 #include <rfb/EncodeManagerSIMD.h>
+#include <rfb/EncodeManagerAVX512.h>
 
 namespace rfb {
 
@@ -23,8 +24,11 @@ namespace rfb {
 // scalar loop.
 template<class T>
 static inline bool solidSpan(const T* p, int w, int h, int stride,
-                             T colour, bool useSimd)
+                             T colour, bool useSimd, bool useSimd512)
 {
+  if (sizeof(T) == 4 && useSimd512)
+    return avx512_checkSolid32((const uint32_t*)p, w, h, stride,
+                               (uint32_t)colour);
   if (sizeof(T) == 4 && useSimd)
     return avx2_checkSolid32((const uint32_t*)p, w, h, stride,
                              (uint32_t)colour);
@@ -46,12 +50,13 @@ static bool findMaxSolidRectT(const core::Rect& rect, int seedX, int seedY,
                               core::Rect* er)
 {
   static const bool have_avx2 = __builtin_cpu_supports("avx2");
+  static const bool have_avx512 = __builtin_cpu_supports("avx512bw");
 
   // buffer points at rect.tl
   auto solid = [&](int ax, int ay, int w, int h) {
     const T* p = buffer + (size_t)(ay - rect.tl.y) * stride +
                  (ax - rect.tl.x);
-    return solidSpan(p, w, h, stride, colour, have_avx2);
+    return solidSpan(p, w, h, stride, colour, have_avx2, have_avx512);
   };
 
   /* Phase 1 — block-granular growth down and right from the seed.

@@ -396,6 +396,76 @@ capture path live).
   segment exists now, but true capture/encode overlap still needs
   encode-off-thread, which remains deferred.
 
+## Phase I — AVX-512 tier · state: **COMPLETE**
+
+### What was built
+
+`common/rfb/EncodeManagerAVX512.{h,cxx}` (new TU, `-mavx512f
+-mavx512bw`, `rfbserver`), runtime-gated on
+`__builtin_cpu_supports("avx512bw")` and inserted as a *third* tier
+above AVX2 at every dispatch site (`checkSolidTile`, `analyseRect`,
+`opt/SolidRegion`, `TightEncoder::writeMonoRect`):
+
+- `avx512_checkSolid32` — 16 px/compare; masked loads make the tail
+  branch-free (no scalar epilogue).
+- `avx512_runLength32` — 16 px/compare, `ctz` on the mismatch mask.
+- `avx512_tightMonoPackRow32` — **the standout**: a single `vpcmpneqd`
+  k-mask *is* 16 bits of the Tight mono bitmap; a lane-reversing
+  `vpermd` puts them in MSB-first order, so two output bytes fall
+  straight out of the compare with no shifts or LUT.
+
+Also fixed the pre-existing **portability hole** the fleet analysis
+flagged: per-source ISA flags were gated on compiler only, so an
+ARM/aarch64 cross-build would pass `-mavx2` and fail. Now guarded by
+`CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|i.86"`.
+
+### New tooling
+
+- `lmpMisc/simdbench.cxx` — self-contained (links only the three SIMD
+  TUs, no TigerVNC libraries); verifies every tier against a scalar
+  reference over 40,000 randomized trials with canary bytes, then
+  times all tiers over identical rep counts in ns/call. Tiers the host
+  lacks are skipped at runtime.
+- `lmpMisc/goRemoteAvx512.sh` — ships the TUs + bench to a remote host,
+  compiles each with its own ISA flags there, and runs it. Key or
+  `SSHPASS` auth.
+
+### Measured results
+
+**supercomputer.bba — 2× Intel Xeon Gold 6146 (Skylake-SP, 48 threads,
+AVX-512F/BW/CD/DQ/VL):**
+
+| Kernel | scalar | AVX2 | **AVX-512** |
+| --- | --- | --- | --- |
+| monoPack 1920px row | 1849.8 ns | 179.6 ns (10.3×) | **111.5 ns (16.6×)** |
+| runLength 1920px | 934.5 ns | 111.7 ns (8.4×) | **80.9 ns (11.6×)** |
+| checkSolid 1920×1080 | 711.3 µs | 336.5 µs (2.11×) | **313.3 µs (2.27×)** |
+
+40,000 randomized trials byte-identical across all three tiers.
+
+**Local (Ryzen 5 PRO 2400G, AVX2 only):** AVX-512 correctly skipped at
+runtime; AVX2 tier unchanged (monoPack 4.27×, runLength 5.74×,
+checkSolid 1.50×). `goTestAll.sh` 16 passed / 0 failed / 1 skipped.
+
+### Discoveries
+
+- **The k-mask really is the payoff.** monoPack gains 1.61× over AVX2
+  (16.6× vs 10.3× scalar) because the mask *is* the output format —
+  the AVX2 version still needs `movemask` + byte placement. This is the
+  one kernel where AVX-512 is qualitatively, not just quantitatively,
+  better.
+- **checkSolid is memory-bound**, as predicted: 2.11× → 2.27× only.
+  Widening vectors cannot help a kernel already limited by DRAM
+  bandwidth on a full-frame scan.
+- **Zen1 vs Skylake-SP scaling differs sharply**: the same AVX2 kernels
+  score 4.3–5.7× locally but 8.4–10.3× on the Xeon (Zen1 splits AVX2
+  into 2×128-bit µops). The fleet analysis's "prefer memory-lean
+  algorithms on Zen1" note is confirmed by measurement.
+- No license-based downclocking issue observed on this Skylake-SP part
+  for these short kernels, but the workload is bursty — a sustained
+  512-bit load in a long encode loop deserves a re-check before making
+  AVX-512 the default on Skylake/Cascade Lake specifically.
+
 ## Phase H — zlib tuning + TightZstd encoding · state: **COMPLETE**
 ### (includes Phase D leftovers)
 

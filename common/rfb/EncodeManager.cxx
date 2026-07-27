@@ -59,6 +59,7 @@
 #endif
 #include <rfb/VaapiJpegBackend.h>
 #include <rfb/EncodeManagerSIMD.h>
+#include <rfb/EncodeManagerAVX512.h>
 #include <rfb/opt/RLEHeuristic.h>
 #include <rfb/opt/SolidRegion.h>
 #ifdef HAVE_LIBAV
@@ -1677,6 +1678,10 @@ inline bool EncodeManager::checkSolidTile(int width, int height,
                                           const T colourValue)
 {
   // 32bpp is by far the common case (depth-24 desktops); accelerate it.
+  static const bool have_avx512 = __builtin_cpu_supports("avx512bw");
+  if (sizeof(T) == 4 && have_avx512)
+    return avx512_checkSolid32((const uint32_t*)buffer, width, height,
+                               stride, (uint32_t)colourValue);
   static const bool have_avx2 = __builtin_cpu_supports("avx2");
   if (sizeof(T) == 4 && have_avx2)
     return avx2_checkSolid32((const uint32_t*)buffer, width, height,
@@ -1709,7 +1714,9 @@ inline bool EncodeManager::analyseRect(int width, int height,
   // colour regions). The scalar path below is the fallback for other depths
   // and non-AVX2 CPUs. Both produce byte-identical palette and run counts.
   static const bool have_avx2 = __builtin_cpu_supports("avx2");
+  static const bool have_avx512 = __builtin_cpu_supports("avx512bw");
   const bool useSimd = (sizeof(T) == 4) && have_avx2;
+  const bool useSimd512 = (sizeof(T) == 4) && have_avx512;
 
   T colour;
   int count;
@@ -1726,7 +1733,10 @@ inline bool EncodeManager::analyseRect(int width, int height,
       int avail = (int)(rowEnd - buffer);
       int run;
 
-      if (useSimd) {
+      if (useSimd512) {
+        run = avx512_runLength32((const uint32_t*)buffer, avail,
+                                 (uint32_t)colour);
+      } else if (useSimd) {
         run = avx2_runLength32((const uint32_t*)buffer, avail, (uint32_t)colour);
       } else {
         run = 0;

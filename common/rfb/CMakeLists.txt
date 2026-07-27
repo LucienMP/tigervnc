@@ -26,7 +26,8 @@ add_library(rfb STATIC
 # SIMD-accelerated pixel conversion helpers.
 # Each TU is compiled with only the flags it needs so the base build stays
 # portable.  Runtime dispatch in PixelFormat.cxx guards actual use.
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND
+   CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|i.86")
   set_source_files_properties(PixelFormatSSSE3.cxx
     PROPERTIES COMPILE_FLAGS "-msse4.1")
   set_source_files_properties(PixelFormatAVX2.cxx
@@ -35,6 +36,8 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     PROPERTIES COMPILE_FLAGS "-mavx2")
   set_source_files_properties(TightEncoderSIMD.cxx
     PROPERTIES COMPILE_FLAGS "-mavx2")
+  set_source_files_properties(EncodeManagerAVX512.cxx
+    PROPERTIES COMPILE_FLAGS "-mavx512f -mavx512bw")
   set_source_files_properties(TightDecoderSIMD.cxx
     PROPERTIES COMPILE_FLAGS "-mavx2")
 endif()
@@ -45,6 +48,7 @@ target_link_libraries(rfb core rdr)
 target_link_libraries(rfb ${JPEG_LIBRARIES})
 
 add_library(rfbserver STATIC
+  EncodeManagerAVX512.cxx
   TightZstdEncoder.cxx
   TightEncoderSIMD.cxx
   opt/SolidRegion.cxx

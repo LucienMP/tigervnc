@@ -31,6 +31,7 @@
 #include <rfb/SConnection.h>
 #include <rfb/TightEncoder.h>
 #include <rfb/TightEncoderSIMD.h>
+#include <rfb/EncodeManagerAVX512.h>
 #include <rfb/TightConstants.h>
 
 using namespace rfb;
@@ -326,6 +327,7 @@ void TightEncoder::writeMonoRect(int width, int height,
   // 32bpp rows take the AVX2 path (byte-identical output, see
   // TightEncoderSIMD.cxx).
   static const bool have_avx2 = __builtin_cpu_supports("avx2");
+  static const bool have_avx512 = __builtin_cpu_supports("avx512bw");
 
   T bg = pal[0];
   int rowBytes = (width + 7) / 8;
@@ -334,7 +336,10 @@ void TightEncoder::writeMonoRect(int width, int height,
   for (int y = 0; y < height; y++) {
     const T* row = buffer + (size_t)y * stride;
 
-    if (sizeof(T) == 4 && have_avx2) {
+    if (sizeof(T) == 4 && have_avx512) {
+      avx512_tightMonoPackRow32((const uint32_t*)row, width,
+                                (uint32_t)bg, rowBuf);
+    } else if (sizeof(T) == 4 && have_avx2) {
       avx2_tightMonoPackRow32((const uint32_t*)row, width,
                               (uint32_t)bg, rowBuf);
     } else {
