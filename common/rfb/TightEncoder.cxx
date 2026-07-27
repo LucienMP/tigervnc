@@ -30,6 +30,7 @@
 #include <rfb/encodings.h>
 #include <rfb/SConnection.h>
 #include <rfb/TightEncoder.h>
+#include <rfb/TightEncoderSIMD.h>
 #include <rfb/TightConstants.h>
 
 using namespace rfb;
@@ -313,51 +314,46 @@ void TightEncoder::writeMonoRect(int width, int height,
   length = (width + 7)/8 * height;
   zos = getZlibOutStream(streamId, monoZlibLevel, length);
 
-  // Encode the data
-  T bg;
-  unsigned int value, mask;
-  int pad, aligned_width;
-  int x, y, bg_bits;
+  // Encode the data. Each row is packed into a small buffer and written
+  // in one writeBytes() call instead of one writeU8() per output byte;
+  // 32bpp rows take the AVX2 path (byte-identical output, see
+  // TightEncoderSIMD.cxx).
+  static const bool have_avx2 = __builtin_cpu_supports("avx2");
 
-  bg = pal[0];
-  aligned_width = width - width % 8;
-  pad = stride - width;
+  T bg = pal[0];
+  int rowBytes = (width + 7) / 8;
+  uint8_t rowBuf[(TIGHT_MAX_WIDTH + 7) / 8];
 
-  for (y = 0; y < height; y++) {
-    for (x = 0; x < aligned_width; x += 8) {
-      for (bg_bits = 0; bg_bits < 8; bg_bits++) {
-        if (*buffer++ != bg)
-          break;
-      }
-      if (bg_bits == 8) {
-        zos->writeU8(0);
-        continue;
-      }
-      mask = 0x80 >> bg_bits;
-      value = mask;
-      for (bg_bits++; bg_bits < 8; bg_bits++) {
-        mask >>= 1;
-        if (*buffer++ != bg) {
-          value |= mask;
+  for (int y = 0; y < height; y++) {
+    const T* row = buffer + (size_t)y * stride;
+
+    if (sizeof(T) == 4 && have_avx2) {
+      avx2_tightMonoPackRow32((const uint32_t*)row, width,
+                              (uint32_t)bg, rowBuf);
+    } else {
+      uint8_t* out = rowBuf;
+      int x = 0;
+      for (; x + 8 <= width; x += 8) {
+        uint8_t value = 0;
+        for (int b = 0; b < 8; b++) {
+          if (row[x + b] != bg)
+            value |= (uint8_t)(0x80 >> b);
         }
+        *out++ = value;
       }
-      zos->writeU8(value);
+      if (x < width) {
+        uint8_t value = 0;
+        unsigned mask = 0x80;
+        for (; x < width; x++) {
+          if (row[x] != bg)
+            value |= mask;
+          mask >>= 1;
+        }
+        *out++ = value;
+      }
     }
 
-    if (x < width) {
-      mask = 0x80;
-      value = 0;
-
-      for (; x < width; x++) {
-        if (*buffer++ != bg) {
-          value |= mask;
-        }
-        mask >>= 1;
-      }
-      zos->writeU8(value);
-    }
-
-    buffer += pad;
+    zos->writeBytes(rowBuf, rowBytes);
   }
 
   // Finish the zlib stream
@@ -399,22 +395,27 @@ void TightEncoder::writeIndexedRect(int width, int height,
   // Set up compression
   zos = getZlibOutStream(streamId, idxZlibLevel, width * height);
 
-  // Encode the data
+  // Encode the data. Indices for a whole row are generated into a
+  // buffer and written with one writeBytes() call instead of a
+  // writeU8() per pixel; the palette hash walk still only happens on a
+  // colour transition. Byte-identical output.
+  uint8_t rowBuf[TIGHT_MAX_WIDTH];
+
   pad = stride - width;
 
   prevColour = *buffer;
   idx = palette.lookup(*buffer);
 
   while (height--) {
-    int w = width;
-    while (w--) {
+    for (int x = 0; x < width; x++) {
       if (*buffer != prevColour) {
         prevColour = *buffer;
         idx = palette.lookup(*buffer);
       }
-      zos->writeU8(idx);
+      rowBuf[x] = idx;
       buffer++;
     }
+    zos->writeBytes(rowBuf, width);
     buffer += pad;
   }
 

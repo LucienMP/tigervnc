@@ -214,7 +214,60 @@ Tight output. `goTestAll.sh`: **14 passed / 0 failed / 1 skipped**
   smaller) rects; the honest win under equivalence is killing the
   per-probe dispatch overhead, which measured 1.8–2.6×.
 
-## Phase D — Tight encode SIMD + JPEG hoisting · state: not started
+## Phase D — Tight encode SIMD + JPEG hoisting · state: **COMPLETE**
+
+### What was built
+
+1. **`TightEncoderSIMD.{h,cxx}`** (new TU, `-mavx2`, `rfbserver`) —
+   `avx2_tightMonoPackRow32()`: packs a row of 32bpp pixels into the
+   Tight mono bitmap. The `vpermvar` lane reversal makes the `movemask`
+   bit for pixel *i* land at bit 7−*i*, so the MSB-first filter byte
+   falls straight out of the compare with no bit-reversal LUT.
+2. **`TightEncoder::writeMonoRect`** — row-buffer generation + one
+   `writeBytes()` per row instead of one `writeU8()` per output byte;
+   32bpp rows take the AVX2 kernel. Byte-identical output.
+3. **`TightEncoder::writeIndexedRect`** — same batching (index row
+   buffer + one `writeBytes()`); the palette hash walk still only runs
+   on colour transitions. Byte-identical output.
+4. **`JpegCompressor`** — `rowPointer` `new[]`/`delete[]` per rect
+   becomes a reused member vector, and `jpeg_set_defaults` +
+   `jpeg_set_quality` (quantization-table recompute) now only run when
+   quality/subsampling/colourspace actually changed since the previous
+   rect (cache invalidated on libjpeg error abort).
+
+### New test: `lmpMisc/tightenc_test.cxx`
+
+Frozen copy of the historical mono bit loop as reference; 60,000
+randomized rows (widths 1–2048, canary bytes for overrun detection) —
+new scalar pack and AVX2 kernel both byte-identical. Registered in
+`goSimdTest.sh` + `goTestAll.sh`.
+
+### Measured results
+
+| Path | Historical | New | Δ |
+| --- | --- | --- | --- |
+| Mono pack, 1920px row ×200k (AVX2) | 225 ms | 55 ms | **4.13×** |
+| Mono pack, scalar-only micro-bench | 225 ms | 245 ms | 0.92× (see below) |
+
+encperf @1T: 20.1 ms, Ratio 215.458 **exactly unchanged** — wire output
+is byte-identical (also proven by roundtrip_test hash equality, whose
+scenario includes full-screen mono and indexed updates).
+`goTestAll.sh`: **15 passed / 0 failed / 1 skipped** (+tightenc_test).
+
+### Discoveries
+
+- The AVX2 mono encode win (4.13×) matches the V3 decode mirror (4.68×)
+  as predicted.
+- The *scalar* pack loop in isolation is slightly slower than the
+  historical loop (the historical version's all-background 8-pixel
+  shortcut is effective in micro-benches) — but the historical loop's
+  real cost in situ was a `writeU8()` virtual-dispatch per byte into the
+  zlib stream, which the batched `writeBytes()` eliminates on every
+  path. On AVX2 hosts the scalar pack is never used for 32bpp anyway.
+- The JPEG quant-table cache mostly benefits multi-rect JPEG updates
+  (many rects per update at one quality); the capture workload is
+  JPEG-light so encperf barely moves — expect more on photographic
+  workloads.
 
 ## Phase E — H.264 conversion collapse + VAAPI · state: not started
 

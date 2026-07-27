@@ -33,6 +33,8 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     PROPERTIES COMPILE_FLAGS "-mavx2")
   set_source_files_properties(EncodeManagerSIMD.cxx
     PROPERTIES COMPILE_FLAGS "-mavx2")
+  set_source_files_properties(TightEncoderSIMD.cxx
+    PROPERTIES COMPILE_FLAGS "-mavx2")
   set_source_files_properties(TightDecoderSIMD.cxx
     PROPERTIES COMPILE_FLAGS "-mavx2")
 endif()
@@ -43,6 +45,7 @@ target_link_libraries(rfb core rdr)
 target_link_libraries(rfb ${JPEG_LIBRARIES})
 
 add_library(rfbserver STATIC
+  TightEncoderSIMD.cxx
   opt/SolidRegion.cxx
   ClientParams.cxx
   EncodeManager.cxx

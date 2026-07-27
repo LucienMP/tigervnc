@@ -25,6 +25,8 @@
 #ifndef __RFB_JPEGCOMPRESSOR_H__
 #define __RFB_JPEGCOMPRESSOR_H__
 
+#include <vector>
+
 #include <core/Rect.h>
 
 #include <rdr/MemOutStream.h>
@@ -59,6 +61,15 @@ namespace rfb {
   private:
 
     int qualityLevel;
+
+    // Reused across rects (was a new[]/delete[] per compress()).
+    std::vector<unsigned char*> rowPointers;
+    // Last-applied libjpeg parameter set; jpeg_set_defaults +
+    // jpeg_set_quality recompute quantization tables, so they only run
+    // when something actually changed.
+    int cachedQuality;
+    int cachedSubsampling;
+    int cachedColorSpace;
     int fineQuality;
     int fineSubsampling;
 

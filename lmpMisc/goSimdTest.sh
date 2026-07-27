@@ -41,7 +41,7 @@ for l in rfbclient rfbserver rfb rdr network core; do
 done
 
 TESTS=("${@:-}")
-[ -z "${TESTS[0]:-}" ] && TESTS=(encsimd_test tightpal_test analyse_test roundtrip_test region_test solidregion_test rleheuristic_test)
+[ -z "${TESTS[0]:-}" ] && TESTS=(encsimd_test tightpal_test analyse_test roundtrip_test region_test solidregion_test rleheuristic_test tightenc_test)
 
 # System libraries the static archives reference. Resolved one module at
 # a time so a missing optional module (e.g. libva on a headless builder)

@@ -155,7 +155,8 @@ JpegTermDestination(j_compress_ptr cinfo)
 
 JpegCompressor::JpegCompressor(int bufferLen) :
   MemOutStream(bufferLen),
-  qualityLevel(-1), fineQuality(-1), fineSubsampling(subsampleUndefined)
+  qualityLevel(-1), fineQuality(-1), fineSubsampling(subsampleUndefined),
+  cachedQuality(-2), cachedSubsampling(-2), cachedColorSpace(-1)
 {
   cinfo = new jpeg_compress_struct;
 
@@ -221,7 +222,6 @@ void JpegCompressor::compress(const uint8_t *buf, volatile int stride,
   int pixelsize;
   uint8_t * volatile srcBuf = nullptr;
   volatile bool srcBufIsTemp = false;
-  JSAMPROW * volatile rowPointer = nullptr;
 
   if (qualityLevel >= 0 && qualityLevel <= 9) {
     quality = conf[qualityLevel].quality;
@@ -241,7 +241,10 @@ void JpegCompressor::compress(const uint8_t *buf, volatile int stride,
     // this will execute if libjpeg has an error
     jpeg_abort_compress(cinfo);
     if (srcBufIsTemp && srcBuf) delete[] srcBuf;
-    if (rowPointer) delete[] rowPointer;
+    // Parameter state after an abort is uncertain; force a full setup
+    // next time.
+    cachedQuality = cachedSubsampling = -2;
+    cachedColorSpace = -1;
     throw std::runtime_error(err->lastError);
   }
 
@@ -280,49 +283,60 @@ void JpegCompressor::compress(const uint8_t *buf, volatile int stride,
 
   cinfo->input_components = pixelsize;
 
-  jpeg_set_defaults(cinfo);
+  // libjpeg parameters persist across compressions; jpeg_set_defaults
+  // and jpeg_set_quality recompute the quantization tables, so only
+  // rerun the setup when quality, subsampling or the input colourspace
+  // actually changed since the previous rect.
+  if (quality != cachedQuality || subsampling != cachedSubsampling ||
+      (int)cinfo->in_color_space != cachedColorSpace) {
+    jpeg_set_defaults(cinfo);
 
-  if (quality >= 1 && quality <= 100) {
-    jpeg_set_quality(cinfo, quality, TRUE);
-    if (quality >= 96)
-      cinfo->dct_method = JDCT_ISLOW;
-    else
-      cinfo->dct_method = JDCT_FASTEST;
+    if (quality >= 1 && quality <= 100) {
+      jpeg_set_quality(cinfo, quality, TRUE);
+      if (quality >= 96)
+        cinfo->dct_method = JDCT_ISLOW;
+      else
+        cinfo->dct_method = JDCT_FASTEST;
+    }
+
+    switch (subsampling) {
+    case subsample16X:
+    case subsample8X:
+      // FIXME (fall through)
+    case subsample4X:
+      cinfo->comp_info[0].h_samp_factor = 2;
+      cinfo->comp_info[0].v_samp_factor = 2;
+      break;
+    case subsample2X:
+      cinfo->comp_info[0].h_samp_factor = 2;
+      cinfo->comp_info[0].v_samp_factor = 1;
+      break;
+    case subsampleGray:
+      jpeg_set_colorspace(cinfo, JCS_GRAYSCALE);
+      // fall through
+    default:
+      cinfo->comp_info[0].h_samp_factor = 1;
+      cinfo->comp_info[0].v_samp_factor = 1;
+    }
+
+    cachedQuality = quality;
+    cachedSubsampling = subsampling;
+    cachedColorSpace = (int)cinfo->in_color_space;
   }
 
-  switch (subsampling) {
-  case subsample16X:
-  case subsample8X:
-    // FIXME (fall through)
-  case subsample4X:
-    cinfo->comp_info[0].h_samp_factor = 2;
-    cinfo->comp_info[0].v_samp_factor = 2;
-    break;
-  case subsample2X:
-    cinfo->comp_info[0].h_samp_factor = 2;
-    cinfo->comp_info[0].v_samp_factor = 1;
-    break;
-  case subsampleGray:
-    jpeg_set_colorspace(cinfo, JCS_GRAYSCALE);
-    // fall through
-  default:
-    cinfo->comp_info[0].h_samp_factor = 1;
-    cinfo->comp_info[0].v_samp_factor = 1;
-  }
-
-  rowPointer = new JSAMPROW[h];
+  if (rowPointers.size() < (size_t)h)
+    rowPointers.resize(h);
   for (int dy = 0; dy < h; dy++)
-    rowPointer[dy] = (JSAMPROW)(&srcBuf[dy * stride * pixelsize]);
+    rowPointers[dy] = (JSAMPROW)(&srcBuf[dy * stride * pixelsize]);
 
   jpeg_start_compress(cinfo, TRUE);
   while (cinfo->next_scanline < cinfo->image_height)
-    jpeg_write_scanlines(cinfo, &rowPointer[cinfo->next_scanline],
+    jpeg_write_scanlines(cinfo, &rowPointers[cinfo->next_scanline],
       cinfo->image_height - cinfo->next_scanline);
 
   jpeg_finish_compress(cinfo);
 
   if (srcBufIsTemp) delete[] srcBuf;
-  delete[] rowPointer;
 }
 
 void JpegCompressor::writeBytes(const uint8_t* /*data*/, int /*length*/)
