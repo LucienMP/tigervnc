@@ -54,6 +54,9 @@
 #include <rfb/ZRLEEncoder.h>
 #include <rfb/TightEncoder.h>
 #include <rfb/TightJPEGEncoder.h>
+#ifdef HAVE_ZSTD
+#include <rfb/TightZstdEncoder.h>
+#endif
 #include <rfb/VaapiJpegBackend.h>
 #include <rfb/EncodeManagerSIMD.h>
 #include <rfb/opt/RLEHeuristic.h>
@@ -84,6 +87,15 @@ static const int SubRectMaxWidth = 2048;
 // encoding in parallel; below this the update stays serial.
 static const size_t MinParallelRectsPerThread = 2;
 
+// Experimental larger split cap used when the full-colour encoder is
+// JPEG: each JPEG rect pays fixed costs (header/tables, rect framing,
+// payload copy), so fewer, larger rects can be cheaper. 0 keeps the
+// standard SubRectMaxArea. TurboVNC uses considerably larger blocks.
+static core::IntParameter jpegSubRectMaxArea("JpegSubRectMaxArea",
+  "Maximum sub-rectangle area when the full-colour encoder is JPEG "
+  "(0 = use the standard split size)",
+  0, 0, 1 << 22);
+
 // The size in pixels of either side of each block tested when looking
 // for solid blocks.
 static const int SolidSearchBlock = 16;
@@ -108,6 +120,7 @@ enum EncoderClass {
   encoderTightJPEG,
   encoderZRLE,
   encoderJPEG,
+  encoderTightZstd,
   encoderClassMax,
 };
 
@@ -141,6 +154,8 @@ static const char *encoderClassName(EncoderClass klass)
     return "Tight";
   case encoderTightJPEG:
     return "Tight (JPEG)";
+  case encoderTightZstd:
+    return "Tight (Zstd)";
   case encoderZRLE:
     return "ZRLE";
   case encoderJPEG:
@@ -198,6 +213,11 @@ static void createEncoderSet(std::vector<Encoder*>& encs, SConnection* conn)
   encs[encoderTightJPEG] = new TightJPEGEncoder(conn);
   encs[encoderZRLE] = new ZRLEEncoder(conn);
   encs[encoderJPEG] = new JPEGEncoder(conn);
+#ifdef HAVE_ZSTD
+  encs[encoderTightZstd] = new TightZstdEncoder(conn);
+#else
+  encs[encoderTightZstd] = new RawEncoder(conn);
+#endif
 }
 
 EncodeManager::EncodeManager(SConnection* conn_)
@@ -259,6 +279,15 @@ EncodeManager::EncodeManager(SConnection* conn_)
         static_cast<TightEncoder*>(workers[i]->encoders[encoderTight]);
       te->setStreamId((int)i + 1);
     }
+#ifdef HAVE_ZSTD
+    // Same ownership scheme for the zstd variant's four streams.
+    static_cast<TightEncoder*>(encoders[encoderTightZstd])->setStreamId(0);
+    for (size_t i = 0; i < workers.size() && i < 3; i++) {
+      TightEncoder* te =
+        static_cast<TightEncoder*>(workers[i]->encoders[encoderTightZstd]);
+      te->setStreamId((int)i + 1);
+    }
+#endif
   }
 
   h264Encoder = nullptr;
@@ -415,6 +444,10 @@ bool EncodeManager::supported(int encoding)
   case encodingZRLE:
   case encodingTight:
     return true;
+#ifdef HAVE_ZSTD
+  case encodingTightZstd:
+    return true;
+#endif
 #ifdef HAVE_LIBAV
   case encodingH264:
     return H264Encoder::isAvailable();
@@ -659,6 +692,20 @@ void EncodeManager::prepareEncoders(bool allowLossy)
     bitmapRLE = indexedRLE = encoderZRLE;
     bitmap = indexed = encoderZRLE;
     break;
+#ifdef HAVE_ZSTD
+  case encodingTightZstd:
+    // Mirror the Tight preference, with zstd carrying the palette and
+    // lossless full-colour payloads.
+    if (encoders[encoderJPEG]->isSupported())
+      fullColour = encoderJPEG;
+    else if (encoders[encoderTightJPEG]->isSupported())
+      fullColour = encoderTightJPEG;
+    else
+      fullColour = encoderTightZstd;
+    indexed = indexedRLE = encoderTightZstd;
+    bitmap = bitmapRLE = encoderTightZstd;
+    break;
+#endif
   case encodingJPEG:
     fullColour = encoderJPEG;
     break;
@@ -1100,6 +1147,14 @@ void EncodeManager::writeRects(const core::Region& changed,
   std::vector<core::Rect>::const_iterator rect;
   std::vector<core::Rect> subRects;
 
+  // With a JPEG full-colour encoder, optionally split into larger
+  // rects (see jpegSubRectMaxArea above).
+  int maxArea = SubRectMaxArea;
+  if ((jpegSubRectMaxArea > 0) &&
+      ((activeEncoders[encoderFullColour] == encoderJPEG) ||
+       (activeEncoders[encoderFullColour] == encoderTightJPEG)))
+    maxArea = jpegSubRectMaxArea;
+
   changed.get_rects(&rects);
   for (rect = rects.begin(); rect != rects.end(); ++rect) {
     int w, h, sw, sh;
@@ -1109,7 +1164,7 @@ void EncodeManager::writeRects(const core::Region& changed,
     h = rect->height();
 
     // No split necessary?
-    if (((w*h) < SubRectMaxArea) && (w < SubRectMaxWidth)) {
+    if (((w*h) < maxArea) && (w < SubRectMaxWidth)) {
       subRects.push_back(*rect);
       continue;
     }
@@ -1119,7 +1174,7 @@ void EncodeManager::writeRects(const core::Region& changed,
     else
       sw = SubRectMaxWidth;
 
-    sh = SubRectMaxArea / sw;
+    sh = maxArea / sw;
 
     for (sr.tl.y = rect->tl.y; sr.tl.y < rect->br.y; sr.tl.y += sh) {
       sr.br.y = sr.tl.y + sh;
@@ -1149,7 +1204,7 @@ void EncodeManager::writeRects(const core::Region& changed,
   for (int enc : activeEncoders) {
     if (enc == encoderZRLE)
       zrleActive = true;
-    if (enc == encoderTight)
+    if (enc == encoderTight || enc == encoderTightZstd)
       tightActive = true;
   }
 
@@ -1455,7 +1510,7 @@ void EncodeManager::writeRectsParallel(const std::vector<core::Rect>& rects,
   // so at most three workers may take part when Tight is active.
   participants = workers.size();
   for (int enc : activeEncoders) {
-    if (enc == encoderTight) {
+    if (enc == encoderTight || enc == encoderTightZstd) {
       if (participants > 3)
         participants = 3;
       break;

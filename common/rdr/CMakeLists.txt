@@ -18,7 +18,9 @@ add_library(rdr STATIC
   TLSOutStream.cxx
   TLSSocket.cxx
   ZlibInStream.cxx
-  ZlibOutStream.cxx)
+  ZlibOutStream.cxx
+  ZstdInStream.cxx
+  ZstdOutStream.cxx)
 
 target_include_directories(rdr PUBLIC ${CMAKE_SOURCE_DIR}/common)
 target_include_directories(rdr SYSTEM PUBLIC ${ZLIB_INCLUDE_DIRS})
@@ -39,4 +41,9 @@ endif()
 
 if(UNIX)
   libtool_create_control_file(rdr)
+endif()
+
+if(ZSTD_FOUND)
+  target_include_directories(rdr SYSTEM PRIVATE ${ZSTD_INCLUDE_DIRS})
+  target_link_libraries(rdr ${ZSTD_LIBRARIES})
 endif()

@@ -70,6 +70,13 @@ TightEncoder::TightEncoder(SConnection* conn_) :
   setCompressLevel(-1);
 }
 
+TightEncoder::TightEncoder(SConnection* conn_, int encoding_) :
+  Encoder(conn_, encoding_, EncoderPlain, 256),
+  fixedStreamId(-1)
+{
+  setCompressLevel(-1);
+}
+
 TightEncoder::~TightEncoder()
 {
 }
@@ -331,7 +338,7 @@ void TightEncoder::writeMonoRect(int width, int height,
       avx2_tightMonoPackRow32((const uint32_t*)row, width,
                               (uint32_t)bg, rowBuf);
     } else {
-      uint8_t* out = rowBuf;
+      uint8_t* outp = rowBuf;
       int x = 0;
       for (; x + 8 <= width; x += 8) {
         uint8_t value = 0;
@@ -339,7 +346,7 @@ void TightEncoder::writeMonoRect(int width, int height,
           if (row[x + b] != bg)
             value |= (uint8_t)(0x80 >> b);
         }
-        *out++ = value;
+        *outp++ = value;
       }
       if (x < width) {
         uint8_t value = 0;
@@ -349,7 +356,7 @@ void TightEncoder::writeMonoRect(int width, int height,
             value |= mask;
           mask >>= 1;
         }
-        *out++ = value;
+        *outp++ = value;
       }
     }
 

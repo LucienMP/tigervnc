@@ -47,7 +47,7 @@ TESTS=("${@:-}")
 # a time so a missing optional module (e.g. libva on a headless builder)
 # degrades to "not linked" instead of emptying the whole list.
 SYSLIBS=""
-for mod in libjpeg zlib pixman-1 gnutls nettle hogweed gmp libva libva-drm \
+for mod in libjpeg zlib libzstd pixman-1 gnutls nettle hogweed gmp libva libva-drm \
            libavcodec libavutil libswscale; do
   SYSLIBS+=" $(pkg-config --libs "$mod" 2>/dev/null || true)"
 done

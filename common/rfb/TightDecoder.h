@@ -20,10 +20,12 @@
 #ifndef __RFB_TIGHTDECODER_H__
 #define __RFB_TIGHTDECODER_H__
 
-#include <rdr/ZlibInStream.h>
+#include <rdr/DecompressInStream.h>
 #include <rfb/Decoder.h>
 
 namespace rfb {
+
+  class PixelFormat;
 
   class TightDecoder : public Decoder {
 
@@ -68,7 +70,13 @@ namespace rfb {
     } readState;
     int readPalSize;
 
-    rdr::ZlibInStream zis[4];
+    // Per-stream decompressors, created lazily via createStream() so a
+    // subclass can substitute a different algorithm (see
+    // TightZstdDecoder).
+    rdr::DecompressInStream* getStream(int streamId);
+    virtual rdr::DecompressInStream* createStream();
+
+    rdr::DecompressInStream* zis[4];
   };
 }
 

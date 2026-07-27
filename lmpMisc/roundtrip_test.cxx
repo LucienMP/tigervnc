@@ -152,7 +152,7 @@ static void fillNoise(rfb::ManagedPixelBuffer& fb, const core::Rect& r)
 
 class SConn : public rfb::SConnection {
 public:
-  SConn(bool jpeg) : SConnection(rfb::AccessDefault)
+  SConn(bool jpeg, bool zstd) : SConnection(rfb::AccessDefault)
   {
     out = new rdr::MemOutStream(4 * 1024 * 1024);
     setStreams(nullptr, out);
@@ -161,6 +161,7 @@ public:
     manager = new rfb::EncodeManager(this);
 
     client.setPF(fbPF);
+    useZstd = zstd;
     setEncodings(jpeg, 2);
   }
 
@@ -175,6 +176,8 @@ public:
   void setEncodings(bool jpeg, int compressLevel)
   {
     std::vector<int32_t> encs;
+    if (useZstd)
+      encs.push_back(rfb::encodingTightZstd);
     encs.push_back(rfb::encodingTight);
     encs.push_back(rfb::encodingCopyRect);
     encs.push_back(rfb::pseudoEncodingLastRect);
@@ -204,6 +207,7 @@ public:
 private:
   rdr::MemOutStream* out;
   rfb::EncodeManager* manager;
+  bool useZstd;
 };
 
 /* ---------------- client side ---------------- */
@@ -296,11 +300,11 @@ private:
 // Runs the update scenario through a fresh SConn; returns the encoded
 // byte log and per-update source hashes. Content is deterministic
 // (fixed seed) so every configuration encodes identical source pixels.
-static void runScenario(bool jpeg, std::vector<uint8_t>* log,
+static void runScenario(bool jpeg, bool zstd, std::vector<uint8_t>* log,
                         std::vector<uint64_t>* hashes,
                         size_t* bytesOut, double* encodeSecs)
 {
-  SConn sc(jpeg);
+  SConn sc(jpeg, zstd);
 
   rfb::ManagedPixelBuffer fb2(fbPF, W, H);
   srand(42);
@@ -378,8 +382,8 @@ static void runScenario(bool jpeg, std::vector<uint8_t>* log,
   *bytesOut = sc.stream()->length();
 }
 
-static bool runConfig(int threads, bool jpeg, double* encodeSecs,
-                      size_t* bytes)
+static bool runConfig(int threads, bool jpeg, bool zstd,
+                      double* encodeSecs, size_t* bytes)
 {
   char tbuf[16];
   snprintf(tbuf, sizeof(tbuf), "%d", threads);
@@ -388,7 +392,7 @@ static bool runConfig(int threads, bool jpeg, double* encodeSecs,
   std::vector<uint8_t> log;
   std::vector<uint64_t> hashes;
 
-  runScenario(jpeg, &log, &hashes, bytes, encodeSecs);
+  runScenario(jpeg, zstd, &log, &hashes, bytes, encodeSecs);
 
   CConn cc(log.data(), log.size(), &hashes, !jpeg);
   try {
@@ -418,27 +422,41 @@ int main(int, char**)
   double t1secs = 0, t4secs = 0;
   size_t t1bytes = 0, t4bytes = 0;
 
-  struct Cfg { int threads; bool jpeg; const char* name; };
+  struct Cfg { int threads; bool jpeg; bool zstd; const char* name; };
   const Cfg cfgs[] = {
-    { 1, false, "threads=1 lossless" },
-    { 4, false, "threads=4 lossless" },
+    { 1, false, false, "threads=1 lossless" },
+    { 4, false, false, "threads=4 lossless" },
     // 8 threads > 4 Tight streams: exercises the participation cap in
     // writeRectsParallel (workers 3+ must skip Tight generations).
-    { 8, false, "threads=8 lossless" },
-    { 1, true,  "threads=1 jpeg" },
-    { 4, true,  "threads=4 jpeg" },
+    { 8, false, false, "threads=8 lossless" },
+    { 1, true,  false, "threads=1 jpeg" },
+    { 4, true,  false, "threads=4 jpeg" },
+#ifdef HAVE_ZSTD
+    { 1, false, true,  "threads=1 zstd" },
+    { 4, false, true,  "threads=4 zstd" },
+#endif
   };
 
+  double z1secs = 0; size_t z1bytes = 0;
   for (const Cfg& c : cfgs) {
     double secs;
     size_t bytes;
-    bool ok = runConfig(c.threads, c.jpeg, &secs, &bytes);
+    bool ok = runConfig(c.threads, c.jpeg, c.zstd, &secs, &bytes);
     printf("%-20s %s  %8.1f ms  %9zu bytes\n", c.name,
            ok ? "PASS" : "FAIL", secs * 1000.0, bytes);
     if (!ok)
       failures++;
-    if (!c.jpeg && c.threads == 1) { t1secs = secs; t1bytes = bytes; }
-    if (!c.jpeg && c.threads == 4) { t4secs = secs; t4bytes = bytes; }
+    if (!c.jpeg && !c.zstd && c.threads == 1) { t1secs = secs; t1bytes = bytes; }
+    if (!c.jpeg && !c.zstd && c.threads == 4) { t4secs = secs; t4bytes = bytes; }
+    if (c.zstd && c.threads == 1) { z1secs = secs; z1bytes = bytes; }
+  }
+
+  if (z1secs > 0 && t1secs > 0) {
+    printf("zstd vs zlib (1T lossless): %.1f vs %.1f ms (%.2fx), "
+           "bytes %zu vs %zu (%+.1f%%)\n",
+           z1secs * 1000.0, t1secs * 1000.0, t1secs / z1secs,
+           z1bytes, t1bytes,
+           100.0 * ((double)z1bytes - (double)t1bytes) / t1bytes);
   }
 
   if (t1secs > 0 && t4secs > 0) {

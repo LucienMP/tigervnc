@@ -34,6 +34,9 @@
 #include <rfb/JPEGDecoder.h>
 #include <rfb/ZRLEDecoder.h>
 #include <rfb/TightDecoder.h>
+#ifdef HAVE_ZSTD
+#include <rfb/TightZstdDecoder.h>
+#endif
 #ifdef HAVE_H264
 #include <rfb/H264Decoder.h>
 #endif
@@ -78,6 +81,9 @@ bool Decoder::supported(int encoding)
   case encodingJPEG:
   case encodingZRLE:
   case encodingTight:
+#ifdef HAVE_ZSTD
+  case encodingTightZstd:
+#endif
 #ifdef HAVE_H264
   case encodingH264:
 #endif
@@ -104,6 +110,10 @@ Decoder* Decoder::createDecoder(int encoding)
     return new ZRLEDecoder();
   case encodingTight:
     return new TightDecoder();
+#ifdef HAVE_ZSTD
+  case encodingTightZstd:
+    return new TightZstdDecoder();
+#endif
 #ifdef HAVE_H264
   case encodingH264:
     return new H264Decoder();

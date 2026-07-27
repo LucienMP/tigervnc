@@ -155,8 +155,9 @@ JpegTermDestination(j_compress_ptr cinfo)
 
 JpegCompressor::JpegCompressor(int bufferLen) :
   MemOutStream(bufferLen),
-  qualityLevel(-1), fineQuality(-1), fineSubsampling(subsampleUndefined),
-  cachedQuality(-2), cachedSubsampling(-2), cachedColorSpace(-1)
+  qualityLevel(-1), cachedQuality(-2), cachedSubsampling(-2),
+  cachedColorSpace(-1), fineQuality(-1),
+  fineSubsampling(subsampleUndefined)
 {
   cinfo = new jpeg_compress_struct;
 

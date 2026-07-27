@@ -32,6 +32,7 @@
 
 #include <rdr/InStream.h>
 #include <rdr/MemInStream.h>
+#include <rdr/ZlibInStream.h>
 #include <rdr/OutStream.h>
 
 #include <rfb/ServerParams.h>
@@ -50,10 +51,26 @@ static const int TIGHT_MIN_TO_COMPRESS = 12;
 TightDecoder::TightDecoder()
   : Decoder(DecoderPartiallyOrdered), readState(IDLE)
 {
+  for (int i = 0; i < 4; i++)
+    zis[i] = nullptr;
 }
 
 TightDecoder::~TightDecoder()
 {
+  for (int i = 0; i < 4; i++)
+    delete zis[i];
+}
+
+rdr::DecompressInStream* TightDecoder::getStream(int streamId)
+{
+  if (zis[streamId] == nullptr)
+    zis[streamId] = createStream();
+  return zis[streamId];
+}
+
+rdr::DecompressInStream* TightDecoder::createStream()
+{
+  return new rdr::ZlibInStream();
 }
 
 bool TightDecoder::readRect(const core::Rect& r, rdr::InStream* is,
@@ -277,10 +294,10 @@ void TightDecoder::decodeRect(const core::Rect& r, const uint8_t* buffer,
   bufptr += 1;
   buflen -= 1;
 
-  // Reset zlib streams if we are told by the server to do so.
+  // Reset decompression streams if we are told by the server to do so.
   for (int i = 0; i < 4; i++) {
-    if (comp_ctl & 1) {
-      zis[i].reset();
+    if ((comp_ctl & 1) && (zis[i] != nullptr)) {
+      zis[i]->reset();
     }
     comp_ctl >>= 1;
   }
@@ -418,17 +435,19 @@ void TightDecoder::decodeRect(const core::Rect& r, const uint8_t* buffer,
 
     streamId = comp_ctl & 0x03;
     ms = new rdr::MemInStream(bufptr, len);
-    zis[streamId].setUnderlying(ms, len);
+
+    rdr::DecompressInStream* zs = getStream(streamId);
+    zs->setUnderlying(ms, len);
 
     // Allocate buffer and decompress the data
     netbuf = new uint8_t[dataSize];
 
-    if (!zis[streamId].hasData(dataSize))
+    if (!zs->hasData(dataSize))
       throw protocol_error(_("Failed to decode Tight rectangle"));
-    zis[streamId].readBytes(netbuf, dataSize);
+    zs->readBytes(netbuf, dataSize);
 
-    zis[streamId].flushUnderlying();
-    zis[streamId].setUnderlying(nullptr, 0);
+    zs->flushUnderlying();
+    zs->setUnderlying(nullptr, 0);
     delete ms;
 
     bufptr = netbuf;

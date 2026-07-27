@@ -37,6 +37,8 @@
 #include <math.h>
 #include <sys/time.h>
 
+#include <vector>
+
 #include <core/Configuration.h>
 
 #include <rdr/OutStream.h>
@@ -64,15 +66,18 @@ static core::BoolParameter translate("translate",
                                      "Translate 8-bit and 16-bit datasets into 24-bit",
                                      true);
 
+static core::IntParameter tightCompressLevel("compressLevel",
+                                        "Negotiated Tight compression level",
+                                        2, 0, 9);
+
 // The frame buffer (and output) is always this format
 static const rfb::PixelFormat fbPF(32, 24, false, true, 255, 255, 255, 0, 8, 16);
 
-// Encodings to use
+// Encodings to use (compress level appended at runtime)
 static const int32_t encodings[] = {
   rfb::encodingTight, rfb::encodingCopyRect, rfb::encodingRRE,
   rfb::encodingHextile, rfb::encodingZRLE, rfb::pseudoEncodingLastRect,
-  rfb::pseudoEncodingQualityLevel0 + 8,
-  rfb::pseudoEncodingCompressLevel0 + 2};
+  rfb::pseudoEncodingQualityLevel0 + 8};
 
 class DummyOutStream : public rdr::OutStream {
 public:
@@ -200,7 +205,12 @@ CConn::CConn(const char *filename)
 
   sc = new SConn();
   sc->client.setPF((bool)translate ? fbPF : pf);
-  ((rfb::SMsgHandler*)sc)->setEncodings(sizeof(encodings) / sizeof(*encodings), encodings);
+  {
+    std::vector<int32_t> encs(encodings,
+                              encodings + sizeof(encodings)/sizeof(*encodings));
+    encs.push_back(rfb::pseudoEncodingCompressLevel0 + tightCompressLevel);
+    ((rfb::SMsgHandler*)sc)->setEncodings(encs.size(), encs.data());
+  }
 }
 
 CConn::~CConn()

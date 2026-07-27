@@ -396,6 +396,81 @@ capture path live).
   segment exists now, but true capture/encode overlap still needs
   encode-off-thread, which remains deferred.
 
+## Phase H — zlib tuning + TightZstd encoding · state: **COMPLETE**
+### (includes Phase D leftovers)
+
+### Phase D leftovers (measure-first items)
+
+- **JPEG split-cap** — new `JpegSubRectMaxArea` parameter (default 0 =
+  standard 64K split) lets the sweep run from the encperf command line.
+  Result on the interactive capture: **flat within noise** at 128K/256K/
+  512K (CPU 21.0–21.9 ms, ratio 215.2–215.3) — its updates rarely exceed
+  64K area, so the cap never binds. Parameter retained for future
+  JPEG-heavy workloads; default unchanged.
+- **`Palette::insert` sort deferral — skipped**: no profiler on this box
+  (`perf` not installed), the change is wire-visible (palette order is
+  insertion-path-dependent), and the "only if profiling shows it"
+  criterion can't be met. Revisit under perf on a big box.
+
+### H.1 — zlib level sweep (encperf gains a `-compressLevel` knob)
+
+| CL | CPU (encoding) | Ratio |
+| --- | --- | --- |
+| 0 | 18.9 ms | 105.9 |
+| 1 | 21.0 ms | 204.5 |
+| **2 (default)** | **21.5 ms** | **214.9** |
+| 3 | 23.5 ms | 215.9 |
+| 6 | 22.5 ms | 216.4 |
+| 9 | 28.1 ms | 216.7 |
+
+**Verdict: keep CL2.** On zlib-ng, CL1 saves only 2.4% CPU for a 4.8%
+ratio loss; CL0 halves the ratio. The zlib share of this JPEG-heavy
+capture is only ~12% of encode CPU — zlib is not the bottleneck here.
+
+### H.2 — TightZstd: the Tight wire format over zstd streams
+
+New private encoding **100** (negotiated only by in-tree endpoints;
+kept ≤255 for the client's flat decoder table):
+
+- `rdr::ZstdOutStream`/`ZstdInStream` — streaming zstd with the
+  ZlibOutStream/ZlibInStream surface; uncorked flush ends a zstd block
+  (cheap, history persists); compression-level changes end the frame
+  and start a new one (decoder follows transparently).
+- `rdr::DecompressInStream` — new common base; `ZlibInStream` retrofitted
+  onto it; `TightDecoder` now creates its 4 streams lazily via a virtual
+  factory, so `TightZstdDecoder` is 20 lines.
+- `TightZstdEncoder` — subclasses `TightEncoder` (stream hooks made
+  virtual), maps RFB CL 0-9 → zstd levels 1-17 (CL2 → 3). Full
+  parallel-encode support with the same 4-stream ownership scheme.
+- Registered end to end (EncodeManager, Decoder, encodings, CMake with
+  optional libzstd detection); roundtrip_test gains zstd configs.
+
+### Measured (roundtrip scenario, 1024×768 ×9 updates, lossless)
+
+| Config | Wall | Bytes |
+| --- | --- | --- |
+| zlib 1T | 83.7 ms | 1,530,054 |
+| **zstd 1T** | **68.8 ms (1.22×)** | **659,030 (−57%)** |
+| zlib 4T | 58.4 ms | 1,530,147 |
+| zstd 4T | 60.3 ms | 1,343,508 (−12%) |
+
+All configs hash-exact through the real threaded decoder.
+
+### Discoveries
+
+- **zstd's ratio win here is partly synthetic**: its multi-MB window
+  finds long-range matches across the scenario's repeated patterns that
+  zlib's 32 KB window never could. Real desktops have less cross-update
+  redundancy; expect smaller (but still real) gains.
+- **Stream striping hurts zstd specifically**: at 4T the four zstd
+  streams each see every 4th rect, destroying long-range matches —
+  bytes double vs 1T (still −12% vs zlib). zlib never felt this because
+  its window couldn't reach across updates anyway. A future refinement
+  could keep zstd single-stream and serial, or cap its window — the
+  right trade depends on real captures.
+- The lazy-virtual-factory refactor of TightDecoder cost nothing
+  measurable and unlocks any future stream-compressor variant cheaply.
+
 ## Phase F — event-driven latency · state: **COMPLETE**
 
 ### What was built

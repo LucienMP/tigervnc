@@ -17,6 +17,7 @@
 #cmakedefine HAVE_ZLIBNG
 
 #cmakedefine HAVE_NVJPEG
+#cmakedefine HAVE_ZSTD
 #cmakedefine HAVE_VAAPI
 
 #cmakedefine HAVE_H264

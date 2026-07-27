@@ -198,6 +198,16 @@ endif()
 # Check for pixman
 find_package(Pixman REQUIRED)
 
+# Check for zstd (optional: enables the private TightZstd encoding)
+find_package(PkgConfig QUIET)
+if(PKG_CONFIG_FOUND)
+  pkg_check_modules(ZSTD libzstd)
+endif()
+if(ZSTD_FOUND)
+  set(HAVE_ZSTD 1)
+  message(STATUS "Found zstd: TightZstd encoding enabled")
+endif()
+
 # Check for gettext
 trioption(ENABLE_NLS "Enable translation of program messages")
 if(ENABLE_NLS)

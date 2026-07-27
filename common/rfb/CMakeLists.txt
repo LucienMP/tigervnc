@@ -45,6 +45,7 @@ target_link_libraries(rfb core rdr)
 target_link_libraries(rfb ${JPEG_LIBRARIES})
 
 add_library(rfbserver STATIC
+  TightZstdEncoder.cxx
   TightEncoderSIMD.cxx
   opt/SolidRegion.cxx
   ClientParams.cxx
@@ -74,6 +75,7 @@ target_include_directories(rfbserver PUBLIC ${CMAKE_SOURCE_DIR}/common)
 target_link_libraries(rfbserver core rdr network rfb)
 
 add_library(rfbclient STATIC
+  TightZstdDecoder.cxx
   CConnection.cxx
   CMsgReader.cxx
   CMsgWriter.cxx

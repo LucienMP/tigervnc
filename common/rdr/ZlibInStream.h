@@ -24,21 +24,21 @@
 #ifndef __RDR_ZLIBINSTREAM_H__
 #define __RDR_ZLIBINSTREAM_H__
 
-#include <rdr/BufferedInStream.h>
+#include <rdr/DecompressInStream.h>
 
 struct z_stream_s;
 
 namespace rdr {
 
-  class ZlibInStream : public BufferedInStream {
+  class ZlibInStream : public DecompressInStream {
 
   public:
     ZlibInStream();
     virtual ~ZlibInStream();
 
-    void setUnderlying(InStream* is, size_t bytesIn);
-    void flushUnderlying();
-    void reset();
+    void setUnderlying(InStream* is, size_t bytesIn) override;
+    void flushUnderlying() override;
+    void reset() override;
 
   private:
     void init();

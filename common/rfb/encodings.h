@@ -31,6 +31,12 @@ namespace rfb {
   const int encodingJPEG = 21;
   const int encodingH264 = 50;
 
+  // Private/unregistered: the Tight wire format carried over zstd
+  // streams instead of zlib. Negotiated only between the in-tree
+  // server and viewer; must stay <= encodingMax (the client decoder
+  // table is a flat array).
+  const int encodingTightZstd = 100;
+
   const int encodingMax = 255;
 
   const int pseudoEncodingXCursor = -240;

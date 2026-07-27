@@ -31,6 +31,13 @@ namespace rfb {
     TightEncoder(SConnection* conn);
     virtual ~TightEncoder();
 
+  protected:
+    // For subclasses carrying the Tight wire format under a different
+    // encoding number / compressor (see TightZstdEncoder).
+    TightEncoder(SConnection* conn, int encoding);
+
+  public:
+
     bool isSupported() override;
 
     void setCompressLevel(int level) override;
@@ -59,8 +66,11 @@ namespace rfb {
 
     void writeCompact(rdr::OutStream* os, uint32_t value);
 
-    rdr::OutStream* getZlibOutStream(int streamId, int level, size_t length);
-    void flushZlibOutStream(rdr::OutStream* os);
+    // Virtual so a subclass can substitute a different streaming
+    // compressor while keeping the Tight framing.
+    virtual rdr::OutStream* getZlibOutStream(int streamId, int level,
+                                             size_t length);
+    virtual void flushZlibOutStream(rdr::OutStream* os);
 
   protected:
     // Templated, optimised methods
