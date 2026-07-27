@@ -27,6 +27,7 @@
 struct AVCodecContext;
 struct AVFrame;
 struct AVPacket;
+struct AVBufferRef;
 struct SwsContext;
 
 namespace rdr { class OutStream; }
@@ -40,6 +41,10 @@ namespace rfb {
   // matching what H264Decoder expects. One instance per connection: the
   // libavcodec encoder context persists across frames so updates become
   // P-frames referencing the previous frame.
+  //
+  // Backend is selected by the H264Backend parameter (auto|vaapi|
+  // software) with the VAAPI device pinned via H264Device; hardware
+  // failures fall back to the software (libx264) leg.
   class H264Encoder {
   public:
     H264Encoder();
@@ -52,7 +57,7 @@ namespace rfb {
     // True if a libav H.264 encoder is available at all.
     bool isReady() const { return ready; }
 
-    // True if this pixel format can be fed to the encoder (32bpp RGB).
+    // True if this pixel format can be fed to the encoder.
     bool supportsPixelFormat(const PixelFormat& pf) const;
 
     // Encode pb (full rect) and write one H.264 rect payload to os. Always
@@ -60,19 +65,31 @@ namespace rfb {
     // context-reset frame (len 0), so the protocol stream stays consistent.
     void writeRect(const PixelBuffer* pb, rdr::OutStream* os);
 
-    // Map an RFB quality level (0..9, -1 = default) to an x264 CRF.
+    // Map an RFB quality level (0..9, -1 = default) to an encoder QP/CRF.
+    // Cheap to call per update: no-op unless the level actually changed.
     void setQualityLevel(int level);
 
   private:
+    enum Backend { BackendNone, BackendSoftware, BackendVaapi };
+
     bool setup(int width, int height);
+    bool setupSoftware(int width, int height);
+    bool setupVaapi(int width, int height);
+    bool convertFrame(const PixelBuffer* pb, AVFrame* dst);
     void release();
 
     AVCodecContext* avctx;
-    AVFrame* frame;
+    AVFrame* frame;      // software target / VAAPI staging (sw_format)
+    AVFrame* hwFrame;    // VAAPI surface frame
     AVPacket* pkt;
+    AVBufferRef* hwDevice;
+    AVBufferRef* hwFrames;
     SwsContext* sws;
 
-    std::vector<uint8_t> rgbBuf;   // scratch packed RGB24 source for swscale
+    std::vector<uint8_t> rgbBuf;   // fallback packed RGB24 for exotic formats
+
+    Backend backend;
+    bool vaapiBroken;    // hardware failed at runtime; stay on software
 
     int width, height;
     bool needReset;      // next frame must be an IDR + resetAllContexts

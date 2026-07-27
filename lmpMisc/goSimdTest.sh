@@ -41,7 +41,7 @@ for l in rfbclient rfbserver rfb rdr network core; do
 done
 
 TESTS=("${@:-}")
-[ -z "${TESTS[0]:-}" ] && TESTS=(encsimd_test tightpal_test analyse_test roundtrip_test region_test solidregion_test rleheuristic_test tightenc_test)
+[ -z "${TESTS[0]:-}" ] && TESTS=(encsimd_test tightpal_test analyse_test roundtrip_test region_test solidregion_test rleheuristic_test tightenc_test h264enc_test)
 
 # System libraries the static archives reference. Resolved one module at
 # a time so a missing optional module (e.g. libva on a headless builder)
@@ -61,7 +61,7 @@ for t in "${TESTS[@]}"; do
   echo "==> building $t"
   g++ -O2 -g -std=gnu++17 -mavx2 \
     -I"$SRC_DIR/common" -I"$BLD" \
-    $(pkg-config --cflags pixman-1 2>/dev/null || true) \
+    $(pkg-config --cflags pixman-1 libavcodec libavutil libswscale 2>/dev/null || true) \
     -DHAVE_CONFIG_H \
     "$src" "${LIBS[@]}" \
     $SYSLIBS \

@@ -94,7 +94,7 @@ section "1. SIMD correctness + perf"
 if [ ! -d "$BUILD_DIR/common/rfb" ]; then
   skip "simd harnesses" "no build at $BUILD_DIR — run ./goCompile.sh --local"
 else
-  for t in encsimd_test tightpal_test analyse_test roundtrip_test region_test solidregion_test rleheuristic_test tightenc_test; do
+  for t in encsimd_test tightpal_test analyse_test roundtrip_test region_test solidregion_test rleheuristic_test tightenc_test h264enc_test; do
     run_test "$t" "$LOGDIR/$t.log" "$LMPMISC_DIR/goSimdTest.sh" "$t"
   done
 fi

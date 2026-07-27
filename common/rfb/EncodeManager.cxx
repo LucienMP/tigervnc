@@ -92,6 +92,11 @@ static const int SolidBlockMinArea = 2048;
 
 // How long we consider a region recently changed (in ms)
 static const int RecentChangeTimeout = 50;
+// Same, while the H.264 video path is carrying the session: a brief
+// pause in a video stream should not trigger a full-screen lossless
+// Tight refresh (the whole frame is lossy every frame), so the
+// sharpening waits for a genuinely idle screen.
+static const int H264RecentChangeTimeout = 1000;
 
 namespace rfb {
 
@@ -257,6 +262,7 @@ EncodeManager::EncodeManager(SConnection* conn_)
   }
 
   h264Encoder = nullptr;
+  h264Active = false;
 #ifdef HAVE_LIBAV
   h264Encoder = new H264Encoder();
 #endif
@@ -456,7 +462,8 @@ void EncodeManager::writeUpdate(const UpdateInfo& ui, const PixelBuffer* pb,
   recentlyChangedRegion.assign_union(ui.changed);
   recentlyChangedRegion.assign_union(ui.copied);
   if (!recentChangeTimer.isStarted())
-    recentChangeTimer.start(RecentChangeTimeout);
+    recentChangeTimer.start(h264Active ? H264RecentChangeTimeout
+                                       : RecentChangeTimeout);
 }
 
 void EncodeManager::writeLosslessRefresh(const core::Region& req,
@@ -519,9 +526,15 @@ void EncodeManager::doUpdate(bool allowLossy, const
         (conn->getPreferredEncoding() == encodingH264) &&
         conn->client.supportsEncoding(encodingH264) &&
         h264Encoder->supportsPixelFormat(pb->getPF())) {
-      if (writeH264Update(changed, copied, cursorRegion, pb, renderedCursor))
+      // Track the client's quality wish (no-op unless it changed).
+      h264Encoder->setQualityLevel(conn->client.qualityLevel);
+      if (writeH264Update(changed, copied, cursorRegion, pb, renderedCursor)) {
+        h264Active = true;
         return;
+      }
     }
+    if (allowLossy)
+      h264Active = false;
 #endif
 
     if (conn->client.supportsEncoding(pseudoEncodingLastRect))

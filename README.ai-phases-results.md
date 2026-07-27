@@ -269,6 +269,71 @@ scenario includes full-screen mono and indexed updates).
   JPEG-light so encperf barely moves — expect more on photographic
   workloads.
 
-## Phase E — H.264 conversion collapse + VAAPI · state: not started
+## Phase E — H.264 conversion collapse + VAAPI · state: **COMPLETE**
+
+### What was built
+
+1. **Single-pass conversion** — 32bpp 888 framebuffers map directly onto
+   the equivalent libav packed format (BGR0/RGB0/0RGB/0BGR, probed via
+   `pixelFromRGB` byte-order sniffing) and feed swscale as-is with
+   `SWS_POINT`; the old `rgbFromBuffer`→RGB24 intermediate pass (~6 MB
+   read+write per 1080p frame) survives only as a fallback for exotic
+   formats.
+2. **VAAPI hardware backend** — new `H264Backend` (auto|vaapi|software)
+   and `H264Device` parameters. Auto probes render nodes and only
+   accepts one where `avcodec_open2` of `h264_vaapi` succeeds (a
+   display-only GPU like the RX 6400 passes device creation but fails
+   open — verified live). NV12 staging frame → `AVHWFramesContext` →
+   `av_hwframe_transfer_data`, CQP rate control from the RFB quality
+   level, runtime failures mark the backend broken and fall back to
+   software mid-session with a decoder reset.
+3. **Quality wiring** — `setQualityLevel` is now change-detecting (cheap
+   per update) and EncodeManager actually calls it with the client's
+   quality; the knob was previously dead code stuck at CRF 25.
+4. **Software leg** — sliced threading enabled
+   (`thread_count = min(4, hw/2)`, `FF_THREAD_SLICE`; latency-free under
+   `tune=zerolatency`), was hardcoded single-threaded.
+5. **Idle-refresh throttle** — while H.264 carries the session, the
+   recently-changed timeout is 1000 ms instead of 50 ms, so a brief
+   pause in a video stream no longer triggers a full-screen lossless
+   Tight re-encode; the sharpening still happens once genuinely idle.
+
+### New test: `lmpMisc/h264enc_test.cxx`
+
+60 synthetic 1080p frames with real motion → encode → full libav decode
+of the emitted rect payloads, asserting **every** frame comes back at
+the right geometry (catches pipeline-lag bugs); per-backend timing;
+registered in `goSimdTest.sh` + `goTestAll.sh`.
+
+### Measured results (1920×1080, 60 frames, Ryzen 5 PRO 2400G + Vega 11)
+
+| Backend | Before | After | Notes |
+| --- | --- | --- | --- |
+| software wall/frame | 19.91 ms | **11.01 ms (1.81×)** | single-pass conversion + sliced threads |
+| vaapi wall/frame | — | 13.8 ms | sync mode; mostly GPU-wait, not CPU |
+| software process CPU (60 frames) | — | 1.66 s | |
+| vaapi process CPU (60 frames) | — | **0.92 s (−45%)** | incl. identical harness paint+verify overhead |
+| vaapi bytes vs software | — | 1032 KB vs 2025 KB | CQP 25 vs CRF 25 |
+
+`goTestAll.sh`: **16 passed / 0 failed / 1 skipped** (+h264enc_test,
+which exercises both backends live including the RX 6400 probe-reject).
+
+### Discoveries
+
+- **VAAPI async pipeline lag**: with ffmpeg's default `async_depth=2`,
+  every rect carried the *previous* frame and the final frame of a
+  burst was never delivered (ffprobe-confirmed 59 frames from 60) — a
+  permanent one-update lag plus a stale final image. `async_depth=1`
+  gives per-frame synchronous delivery. This trap applies verbatim to
+  the Phase J NVENC leg.
+- On the Vega 11 (VCN 1.0), synchronous hardware encode *wall* time
+  (13.8 ms) is slightly worse than the improved software path (11.0 ms)
+  — but it returns ~45% of the process CPU to the system. On this box
+  VAAPI is the right choice when the CPU is the contended resource;
+  faster encode blocks (NVENC, newer VCN) shift the wall comparison
+  too. Overlapping the GPU wait with other work (Phase F.4 direction)
+  would reclaim most of the wall gap.
+- The auto-probe ordering renderD128→renderD129 works unmodified: the
+  encode-less RX 6400 fails at `avcodec_open2`, exactly as designed.
 
 ## Phase F — event-driven latency · state: not started

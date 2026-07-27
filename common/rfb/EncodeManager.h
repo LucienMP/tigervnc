@@ -168,6 +168,9 @@ namespace rfb {
     // Persistent per-connection H.264 video encoder (null unless built with
     // libav). Holds state across frames so updates become P-frames.
     class H264Encoder* h264Encoder;
+    // True while H.264 carried the last normal update; throttles the
+    // idle lossless refresh (see H264RecentChangeTimeout).
+    bool h264Active;
 
     core::Region lossyRegion;
     core::Region recentlyChangedRegion;
