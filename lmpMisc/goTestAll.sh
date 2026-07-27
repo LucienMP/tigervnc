@@ -223,8 +223,16 @@ else
   elif [ -z "${DISPLAY:-}" ]; then
     skip "goMeasureX1" "needs a local DISPLAY for its viewer"
   else
-    run_test "goMeasureX1" "$LOGDIR/measurex1.log" \
-             "$LMPMISC_DIR/goMeasureX1.sh"
+    # goMeasureX1.sh exits 2 when it obtained no measurement at all. That is
+    # neither a pass nor a regression, so report it as a skip with the reason
+    # rather than letting a benchmark that measured nothing count as success.
+    "$LMPMISC_DIR/goMeasureX1.sh" > "$LOGDIR/measurex1.log" 2>&1
+    case $? in
+      0) pass "goMeasureX1" ;;
+      2) skip "goMeasureX1" \
+              "ran, but measured nothing — vncGetScreenImage() is not reached by a stock Xvnc" ;;
+      *) fail "goMeasureX1" "log: $LOGDIR/measurex1.log" ;;
+    esac
   fi
 
   H264DIR="${H264_STREAMS:-/tmp}"

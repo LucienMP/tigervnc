@@ -34,6 +34,11 @@ ssh_cmd() {
   VNC_HOST="$REMOTE" vnc_ssh "$@"
 }
 
+# Set by run_pass() when a pass yields no stats line; see the note there for
+# why this is a file rather than a variable.
+NOSTATS_FLAG="$(mktemp -u "${TMPDIR:-/tmp}/goMeasureX1.nostats.XXXXXX")"
+trap 'rm -f "$NOSTATS_FLAG"' EXIT
+
 # ---------------------------------------------------------------------------
 # Run one measurement pass with the given GetImageBatch setting (0 or 1)
 
@@ -131,8 +136,20 @@ REMOTE
   stats=$(ssh_cmd 'grep "vncGetScreenImage:" /tmp/xvnc.log | tail -1' 2>/dev/null || true)
 
   if [ -z "$stats" ]; then
-    echo "    WARNING: no stats in log (fewer than $STAT_INTERVAL calls made)"
-    echo "    Increase WORKLOAD_SECS or reduce STAT_INTERVAL in vncHooks.c"
+    # A marker file, not a variable: the "both" mode calls run_pass through
+    # command substitution, so any assignment here happens in a subshell and
+    # would never reach the caller.
+    : > "$NOSTATS_FLAG"
+    echo "    WARNING: no stats logged — vncGetScreenImage() was called fewer"
+    echo "    than $STAT_INTERVAL times, most likely not at all."
+    echo ""
+    echo "    This is expected on a stock Xvnc and is NOT a workload problem:"
+    echo "    vncGetScreenImage()'s only caller is XserverDesktop::grabRegion(),"
+    echo "    which returns early unless shadowFramebuffer is set. That buffer"
+    echo "    is allocated only when setFramebuffer() receives a null pointer,"
+    echo "    and xvnc.c always passes a real framebuffer. So the batch/serial"
+    echo "    paths are never reached, whatever load is applied."
+    echo ""
     echo "    Log tail:"
     ssh_cmd 'tail -10 /tmp/xvnc.log' 2>/dev/null || true
     echo ""
@@ -186,3 +203,14 @@ esac
 
 echo ""
 echo "Full log: ssh -i $SSH_KEY $REMOTE 'grep vncGetScreenImage /tmp/xvnc.log'"
+
+# Exit 2 when no pass produced a measurement. A benchmark that measured
+# nothing must not report success — callers (goTestAll.sh) map 2 to SKIP so
+# it is reported as "not exercised" rather than a spurious pass or a
+# regression that did not happen.
+if [ -e "$NOSTATS_FLAG" ]; then
+  echo ""
+  echo "RESULT: no measurement obtained (exit 2)"
+  exit 2
+fi
+exit 0
