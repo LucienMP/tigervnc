@@ -16,6 +16,7 @@ set -uo pipefail
 . "$(dirname "$(readlink -f "$0")")/common.sh"
 
 X0VNC="${1:-$X0VNC_BIN}"
+MODE="${2:-}"
 TRIALS="${TRIALS:-30}"
 DPY="${DPY:-:7}"
 DPYNUM="${DPY#:}"
@@ -50,5 +51,16 @@ sleep 1
 kill -0 "$X0PID" 2>/dev/null || { echo "ERROR: x0vncserver died"; \
                                   tail -5 /tmp/latency-x0vnc.log; exit 1; }
 
+# Small-damage mode needs the persistent trigger helper
+case "${MODE:-}" in
+  small|mid)
+    export XDAMAGETRIGGER=/tmp/xdamagetrigger.$$
+    gcc -O2 -o "$XDAMAGETRIGGER" "$LMPMISC_DIR/xdamagetrigger.c" -lX11 || exit 1
+    # mid: just under the historical 1/4-screen SHM threshold, so the
+    # old code path hauls ~1.3 MB through the X socket per update.
+    [ "$MODE" = "mid" ] && export XDAMAGE_GEOM="100 100 800 400"
+    ;;
+esac
+
 echo "binary: $X0VNC"
-python3 "$LMPMISC_DIR/rfblatency.py" "$PORT" "$DPY" "$TRIALS"
+python3 "$LMPMISC_DIR/rfblatency.py" "$PORT" "$DPY" "$TRIALS" $MODE

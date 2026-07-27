@@ -247,6 +247,10 @@ void ShmImage::Init(int width, int height, const XVisualInfo *vinfo)
     visual = vinfo->visual;
     depth = vinfo->depth;
   }
+  // Keep these for getRectPacked(), which builds temporary images over
+  // the same segment.
+  this->visual = visual;
+  this->depth = depth;
 
   if (visual->c_class != TrueColor)
     throw std::runtime_error(_("Pseudocolour is not supported"));
@@ -312,6 +316,46 @@ ShmImage::~ShmImage()
 void ShmImage::get(Window wnd, int x, int y)
 {
   XShmGetImage(dpy, wnd, xim, x, y, AllPlanes);
+}
+
+XImage *ShmImage::getRectPacked(Window wnd, int x, int y, int w, int h)
+{
+  XImage *tmp;
+
+  if (shminfo == nullptr)
+    return nullptr;
+
+  // A temporary XImage gives us the correctly padded stride for this
+  // width without guessing the server's scanline pad. XShmCreateImage
+  // is purely client-side (no round trip).
+  tmp = XShmCreateImage(dpy, visual, depth, ZPixmap, nullptr, shminfo,
+                        w, h);
+  if (tmp == nullptr)
+    return nullptr;
+
+  // Must fit inside the existing segment
+  if ((long)tmp->bytes_per_line * h >
+      (long)xim->bytes_per_line * xim->height) {
+    tmp->data = nullptr;
+    XDestroyImage(tmp);
+    return nullptr;
+  }
+
+  tmp->data = xim->data;
+  if (!XShmGetImage(dpy, wnd, tmp, x, y, AllPlanes)) {
+    tmp->data = nullptr;
+    XDestroyImage(tmp);
+    return nullptr;
+  }
+
+  return tmp;
+}
+
+void ShmImage::destroyRectImage(XImage *tmp)
+{
+  // The data belongs to the shared segment, not the temporary image.
+  tmp->data = nullptr;
+  XDestroyImage(tmp);
 }
 
 void ShmImage::get(Window wnd, int x, int y, int w, int h,

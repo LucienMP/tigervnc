@@ -352,6 +352,50 @@ which exercises both backends live including the RX 6400 probe-reject).
 - The auto-probe ordering renderD128→renderD129 works unmodified: the
   encode-less RX 6400 fails at `avcodec_open2`, exactly as designed.
 
+## Phase G — x0vncserver capture path · state: **COMPLETE**
+
+### What was built
+
+1. **`ShmImage::getRectPacked()`** — grabs an arbitrary rectangle
+   through the shared segment by laying a temporary `XShmCreateImage`
+   (client-side only, correct packed stride, same segment) over the
+   scratch buffer. Pixel data never crosses the X socket; the old
+   `XGetSubImage` path hauled every pixel through the protocol plus
+   Xlib per-scanline copies.
+2. **`XPixelBuffer::grabRegion()`** — computes the damage bounding box:
+   full-screen boxes grab straight into the framebuffer segment
+   (zero-copy, as before); sub-screen boxes go through a second scratch
+   SHM segment (one round trip per *update*, not per rect) and are
+   row-copied into the framebuffer. The historical per-rect
+   `XGetSubImage` path survives only as the `-noshm` fallback, which
+   also retires the ¼-screen full-grab heuristic on the main path.
+3. **Measurement tooling** — `lmpMisc/xdamagetrigger.c` (persistent
+   root-fill damage generator with alternating colours — `xrefresh`
+   turned out to repaint identical pixels, which the comparer correctly
+   filters, so it can't drive this test) + `small`/`mid` modes in
+   `rfblatency.py`/`goMeasureLatency.sh`.
+
+### Measured results (damage-to-first-byte, 30 trials, PhaseF vs PhaseG binaries)
+
+| Damage size | PhaseF | PhaseG | Δ |
+| --- | --- | --- | --- |
+| 160×120 | 0.6 ms | 0.4 ms | −33% |
+| 800×400 (just under the old ¼-screen cutoff → 1.3 MB through the X socket) | 6.0 ms | **1.7 ms** | **3.5×** |
+| full screen (zero-copy path) | 7.3 ms | 7.5 ms | unchanged |
+
+`goTestAll.sh`: 16 passed / 0 failed / 1 skipped (E2E exercises the new
+capture path live).
+
+### Discoveries
+
+- `xrefresh` is useless as a damage source for latency tests: it
+  repaints identical pixels and `ComparingUpdateTracker` (correctly)
+  suppresses the update. The persistent XFillRectangle trigger with
+  alternating colours is the reliable tool.
+- The X6 "double-buffer" roadmap item is partially subsumed: the scratch
+  segment exists now, but true capture/encode overlap still needs
+  encode-off-thread, which remains deferred.
+
 ## Phase F — event-driven latency · state: **COMPLETE**
 
 ### What was built

@@ -109,11 +109,25 @@ public:
   void get(Window wnd, int x, int y, int w, int h,
            int dst_x = 0, int dst_y = 0) override;
 
+  // Grab an arbitrary rectangle through the shared segment: a
+  // temporary XImage with the correct packed stride is laid over this
+  // image's segment, so the pixel data never crosses the X socket
+  // (XGetSubImage transfers every pixel through the protocol). The
+  // caller reads rows from the returned image (bytes_per_line stride)
+  // and must destroy it with destroyRectImage(). Only valid on a
+  // scratch instance — the grab overwrites this image's buffer with
+  // packed rows. Returns nullptr when SHM is unavailable or the rect
+  // does not fit the segment.
+  XImage *getRectPacked(Window wnd, int x, int y, int w, int h);
+  static void destroyRectImage(XImage *tmp);
+
 protected:
 
   void Init(int width, int height, const XVisualInfo *vinfo = nullptr);
 
   XShmSegmentInfo *shminfo;
+  Visual *visual;
+  int depth;
 
 };
 

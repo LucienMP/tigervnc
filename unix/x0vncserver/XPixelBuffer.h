@@ -54,6 +54,9 @@ protected:
 
   Display *m_dpy;
   Image* m_image;
+  // Scratch SHM image for bounding-box grabs (see grabRegion()); null
+  // when SHM is unavailable.
+  class ShmImage *m_scratch;
   int m_offsetLeft;
   int m_offsetTop;
 

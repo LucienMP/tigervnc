@@ -43,6 +43,10 @@ def main():
     port = int(sys.argv[1])
     display = sys.argv[2]
     trials = int(sys.argv[3]) if len(sys.argv) > 3 else 30
+    # "small" as 4th arg: damage a 160x120 region via xrefresh instead
+    # of the full-screen xsetroot flip (exercises the sub-screen
+    # capture path).
+    small = len(sys.argv) > 4 and sys.argv[4] in ("small", "mid")
 
     env = dict(os.environ, DISPLAY=display)
 
@@ -83,6 +87,14 @@ def main():
     s.sendall(struct.pack("!BBHHHH", 3, 0, 0, 0, w, h))
     drain_until_quiet(s, 0.3)
 
+    trigger = None
+    if small:
+        cmd = [os.environ.get("XDAMAGETRIGGER", "/tmp/xdamagetrigger")]
+        cmd += os.environ.get("XDAMAGE_GEOM", "").split()
+        trigger = subprocess.Popen(cmd, env=env, stdin=subprocess.PIPE,
+                                   stdout=subprocess.PIPE)
+        assert trigger.stdout.readline().strip() == b"ready"
+
     lat = []
     colors = ["red", "blue"]
     for t in range(trials):
@@ -92,8 +104,13 @@ def main():
         time.sleep(0.4)
 
         t0 = time.perf_counter()
-        subprocess.run(["xsetroot", "-solid", colors[t % 2]], env=env,
-                       check=True)
+        if small:
+            trigger.stdin.write(b"x\n")
+            trigger.stdin.flush()
+            trigger.stdout.readline()      # draw acked (XSync done)
+        else:
+            subprocess.run(["xsetroot", "-solid", colors[t % 2]], env=env,
+                           check=True)
         s.settimeout(5.0)
         first = s.recv(1)             # first byte of the update
         t1 = time.perf_counter()
@@ -102,6 +119,10 @@ def main():
         lat.append((t1 - t0) * 1000.0)
 
         drain_until_quiet(s)
+
+    if trigger:
+        trigger.stdin.close()
+        trigger.wait()
 
     lat.sort()
     n = len(lat)
