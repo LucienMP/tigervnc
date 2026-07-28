@@ -908,3 +908,127 @@ tests; E2E (which exercises the new timer path and writeFd) passes.
   §6 status corrections, the X3/X4 dead-guard and `HAVE_ZLIBNG`
   findings, `README.copilot.md` §1.3 environment corrections, and the
   §5 branch/IP-scrub decisions.
+
+---
+
+# Comparative performance across the fleet
+
+All figures are measured, not estimated. Each section states its own
+baseline, because "against baseline" means something different for a
+CPU kernel (scalar code on the *same* machine), a GPU encoder
+(software encode on the *same* machine) and the pipeline work (the
+`speedups-rebased` branch on the *local* machine).
+
+## A. CPU — SIMD kernels vs scalar, same code on three machines
+
+`lmpMisc/simdbench.cxx`, ns per call, 40k randomized correctness trials
+passed on every machine before timing. Baseline = the scalar reference
+in the same binary.
+
+| Machine | ISA tiers | monoPack 1920px | runLength 1920px | checkSolid 1920×1080 |
+| --- | --- | --- | --- | --- |
+| **Ryzen 5 PRO 2400G** (Zen1, 4C/8T) | AVX2 | 1375.0 → **322.2 (4.27×)** | 711.3 → **123.9 (5.74×)** | 888.4 µs → **591.2 µs (1.50×)** |
+| **i5-12400F** (Alder Lake, 12T) | AVX2 (AVX-512 fused off) | 1214.4 → **130.9 (9.27×)** | 480.2 → **99.5 (4.83×)** | 656.6 µs → **220.1 µs (2.98×)** |
+| **2× Xeon Gold 6146** (Skylake-SP, 48T) | AVX2 + **AVX-512** | 1849.8 → **111.5 (16.59×)** | 934.5 → **80.9 (11.55×)** | 711.3 µs → **313.3 µs (2.27×)** |
+
+Same kernels in absolute terms, best tier on each machine, normalised
+to the local Zen1 box:
+
+| Kernel | Zen1 (baseline) | Alder Lake | Xeon Gold 6146 |
+| --- | --- | --- | --- |
+| monoPack | 322.2 ns (1.00×) | 130.9 ns (**2.46× faster**) | 111.5 ns (**2.89× faster**) |
+| runLength | 123.9 ns (1.00×) | 99.5 ns (1.25× faster) | 80.9 ns (1.53× faster) |
+| checkSolid | 591.2 µs (1.00×) | **220.1 µs (2.69× faster)** | 313.3 µs (1.89× faster) |
+
+Reading these:
+
+- **Speedup ≠ speed.** The Xeon shows the largest *ratios* partly
+  because its scalar path is the slowest of the three (1849.8 ns
+  monoPack vs 1214.4 on Alder Lake) — a 3.2 GHz server part with lower
+  IPC on this branch-heavy scalar code. Judge tiers by the ratio
+  columns, machines by the absolute table.
+- **Zen1's AVX2 penalty is visible and consistent**: the same AVX2
+  monoPack kernel is 4.27× there but 9.27× on Alder Lake, because Zen1
+  splits 256-bit ops into 2×128-bit µops.
+- **checkSolid is memory-bound**, so it behaves differently from the
+  other two: the single-socket Alder Lake box beats the dual-socket
+  Xeon in absolute terms despite having no AVX-512, and AVX-512 buys
+  only 2.11× → 2.27× over AVX2 there. Widening vectors cannot help a
+  full-frame scan already limited by DRAM.
+- **AVX-512's real win is monoPack** (1.61× over AVX2 on the same
+  machine) because the compare's k-mask *is* the Tight bitmap output
+  format — a structural advantage, not just width.
+
+## B. GPU — video encode vs software encode
+
+`lmpMisc/vaapibench.cxx`, 1920×1080 × 60 frames, CQP/CRF 25, identical
+pipeline to Phase E's encoder (single-pass BGR0 conversion,
+`async_depth=1`). Baseline = libx264 on the same machine where one
+exists.
+
+| Device | Arch | H.264 | HEVC | AV1 | libx264 (same box) |
+| --- | --- | --- | --- | --- | --- |
+| **Vega 11** (renderD129, local) | Raven / VCN 1 | **13.34 ms**, 994 KB | **13.14 ms**, 1027 KB | – (pre-RDNA3) | 11.04 ms, 2403 KB |
+| **RX 6400** (renderD128, local) | Navi 24 | none — no encode engine in this ASIC | none | none | (as above) |
+| **RX 7600** (devbox1) | Navi 33 / RDNA3 | unavailable¹ | unavailable¹ | **8.35 ms**, 1631 KB | not built in that ffmpeg |
+
+¹ Not a hardware limit: Fedora's stock `mesa-va-drivers` strips the
+patent-encumbered encoders. `vainfo` on the RX 7600 lists AV1 encode
+only. `mesa-va-drivers-freeworld` would enable H.264/HEVC.
+
+Against the software baseline **on the same machine** (Vega 11 box):
+
+| Metric | libx264 (baseline) | Vega 11 H.264 | Verdict |
+| --- | --- | --- | --- |
+| Wall time per frame | 11.04 ms | 13.34 ms (0.83×) | hardware is *slower* in wall time here |
+| Process CPU, 60 frames | 1.66 s | 0.92 s (**−45%**) | hardware returns CPU to the system |
+| Bytes emitted | 2403 KB | 994 KB (−59%) | at nominally equal quality |
+
+So on VCN 1 the hardware encoder wins on CPU and bytes, not latency —
+choose it when the CPU is the contended resource. The RX 7600's
+8.35 ms AV1 is faster than *any* result on the local box, but that is a
+cross-machine comparison (different CPU feeding the GPU) and should not
+be read as "RDNA3 AV1 beats Vega H.264 by 1.6×" without measuring both
+on one host.
+
+Phase E's own before/after, local box, software path only:
+**19.91 → 11.01 ms/frame (1.81×)** from collapsing the two full-frame
+conversion passes into one and enabling sliced threading.
+
+## C. Pipeline — local box vs the `speedups-rebased` baseline
+
+Ryzen 5 PRO 2400G only; no fleet equivalent, since these paths were
+never benchmarked on the remote machines.
+
+| Measurement | Baseline | After | Change | Phase |
+| --- | --- | --- | --- | --- |
+| encperf CPU (encoding), capture-normal.rfb | 21.9 ms | 19.6 ms | **−11%** | A–D |
+| Roundtrip lossless scenario, 1T → 4T | 97.0 ms | 58.1 ms | **1.67× wall** | A |
+| `Region(Rect)` temporary | 19.5 ns | 7.8 ns | **2.5×** | B |
+| 510-block region merge (full-screen compare) | 0.036 ms | 0.008 ms | **4.5×** | B |
+| Solid detect, full-screen 1920×1080 | 1.184 ms | 0.663 ms | **1.79×** | C |
+| Solid detect, 300×240 patch in noise | 0.045 ms | 0.018 ms | **2.56×** | C |
+| Tight mono pack, 1920px row (in situ) | 225 ms/200k | 55 ms/200k | **4.13×** | D |
+| Damage → first byte, full-screen | 15.6 ms | 7.3 ms | **−8.3 ms (2.14×)** | F |
+| Damage → first byte, 800×400 | 6.0 ms | 1.7 ms | **3.5×** | G |
+| TightZstd vs zlib, 1T lossless | 83.7 ms / 1.53 MB | 68.8 ms / 0.66 MB | **1.22× / −57% bytes**² | H |
+
+² The byte figure is inflated by the synthetic corpus: zstd's multi-MB
+window finds cross-update matches that zlib's 32 KB window cannot. Real
+desktops have less cross-update redundancy; expect a smaller (but real)
+gain. See the Phase H discoveries.
+
+## What the fleet data changes about the roadmap
+
+- **AVX-512 is a server-CPU feature only.** Confirmed fused off on
+  12th-gen consumer Intel, so the AVX2 tier remains the path that most
+  deployments take — worth keeping it the best-tuned one.
+- **Zen1 deployments benefit most from memory-lean algorithms**, not
+  wider vectors; its AVX2 ratios are roughly half the other machines'.
+- **Hardware video encode is a CPU-offload decision, not automatically
+  a latency win** — true on VCN 1, and the RDNA3 number is not directly
+  comparable. Phase J's backend selection should not assume hardware is
+  faster.
+- **Driver packaging decides codec availability** as much as silicon
+  does; the Phase M capability report exists to make that visible at
+  startup rather than at debug time.
