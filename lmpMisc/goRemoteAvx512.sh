@@ -20,7 +20,12 @@ if [ -n "${SSHPASS:-}" ]; then
   SSH="sshpass -e ssh"
   SCP="sshpass -e scp"
 fi
-SSHOPTS="-o StrictHostKeyChecking=accept-new -o ConnectTimeout=10"
+SSHOPTS="-o StrictHostKeyChecking=accept-new -o ConnectTimeout=15"
+# SSH_KEY follows the same convention as common.sh; unset means "use
+# whatever the agent/ssh_config provides".
+if [ -n "${SSH_KEY:-}" ] && [ -f "${SSH_KEY}" ]; then
+  SSHOPTS="$SSHOPTS -i $SSH_KEY -o IdentitiesOnly=yes"
+fi
 
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT

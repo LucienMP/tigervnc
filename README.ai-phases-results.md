@@ -20,9 +20,9 @@ Headline results vs the `speedups-rebased` baseline:
 | Test suite | 10 → **16 passed** / 0 failed (7 new lmpMisc harnesses + 2 bench tools) |
 
 Hardware used: local Ryzen 5 PRO 2400G (Zen1, AVX2, Vega 11 VAAPI);
-`supercomputer.bba` 2× Xeon Gold 6146 (Skylake-SP, AVX-512) for Phase I.
-`devbox1.bba` (RX 7600 / 12th-gen Intel) was **not reachable** — no
-working SSH key for `vncuser` on this machine (see "Blocked" below).
+`supercomputer.bba` 2× Xeon Gold 6146 (Skylake-SP, AVX-512) for Phase I;
+`devbox1.bba` i5-12400F + RX 7600 (RDNA3) for the fleet measurements
+below.
 
 Running log of the phase-per-branch implementation of `README.ai-implement.md`.
 Branch chain: `speedups-rebased` → `PhaseA` → `PhaseB` → … → `PhaseF`; each
@@ -404,6 +404,77 @@ capture path live).
   segment exists now, but true capture/encode overlap still needs
   encode-off-thread, which remains deferred.
 
+## Fleet hardware measurements (devbox1.bba) — 2026-07-28
+
+`devbox1.bba` became reachable (key `~/.ssh/lmpshared.priv`; the DRI
+render nodes are `root:vglusers`, so the login user also needs
+`vglusers` membership). Hardware: **i5-12400F** (12th-gen, 12 threads)
++ **RX 7600** (Navi 33, RDNA3, Mesa 26.1.5).
+
+### CPU: 12th-gen Intel confirms the fleet ISA matrix
+
+`goRemoteAvx512.sh` (gained `SSH_KEY` support) →
+
+| Kernel | scalar | AVX2 | AVX-512 |
+| --- | --- | --- | --- |
+| monoPack 1920px | 1214.4 ns | **130.9 ns (9.27×)** | absent |
+| runLength 1920px | 480.2 ns | 99.5 ns (4.83×) | absent |
+| checkSolid 1920×1080 | 656.6 µs | 220.1 µs (2.98×) | absent |
+
+`avx512bw=0` — **AVX-512 is fused off**, exactly as
+`README.ai-implement.md`'s matrix predicted for Intel consumer parts
+since 12th gen; the tier falls back to AVX2 with no code change. Three
+generations now compared for the same AVX2 kernels: **Zen1 4.27× <
+Alder Lake 9.27× < Skylake-SP 10.30×** (monoPack).
+
+### GPU: RX 7600 exposes AV1 encode only (on a free Mesa build)
+
+New tooling `lmpMisc/vaapibench.cxx` + `goRemoteVaapi.sh` — replicates
+the Phase E `H264Encoder` pipeline (native BGR0 → single `SWS_POINT`
+pass → NV12 → `AVHWFramesContext` → CQP, `async_depth=1`) using libav
+directly, so it runs on a GPU box with the ffmpeg runtime but no
+`-devel` packages and no sudo. Local headers are shipped and ABI-matched
+against the remote runtime (both ffmpeg 8.1.2).
+
+| Codec | RX 7600 (RDNA3) | Vega 11 (local, reference) |
+| --- | --- | --- |
+| h264_vaapi | **unavailable** | 13.3 ms/frame, 994 KB |
+| hevc_vaapi | **unavailable** | 13.1 ms/frame, 1027 KB |
+| av1_vaapi | **8.35 ms/frame**, 1631 KB | unavailable (pre-RDNA3) |
+| libx264 (software) | not in this ffmpeg build | 11.3 ms/frame, 2403 KB |
+
+**The h264/hevc absence is a packaging artefact, not a hardware limit.**
+`vainfo` on the RX 7600 lists only JPEG/VP9/AV1 decode plus
+`VAProfileAV1Profile0 : VAEntrypointEncSlice`; Fedora's stock
+`mesa-va-drivers` strips the patent-encumbered encoders, which need
+`mesa-va-drivers-freeworld` (the local box has exactly that, hence its
+working H.264/HEVC). Phase E's probe-and-fallback design handles this
+correctly with no changes — a server on such a host silently uses
+software H.264.
+
+### Discoveries
+
+- **AV1 hardware encode is fast**: 8.35 ms/frame at 1080p on RDNA3,
+  and 60/60 payloads delivered with no empty frames — the Phase E
+  `async_depth=1` fix transfers correctly to a second vendor/driver.
+- **AV1 payloads are not directly decodable** as emitted. Mesa's
+  `av1_vaapi` produces `OBU_SEQUENCE_HEADER` / `OBU_FRAME_HEADER` /
+  `OBU_TILE_GROUP` with **no Temporal Delimiter OBUs**. Proven with
+  ffmpeg's own CLI: the raw stream fails `av1_frame_merge` with
+  "Missing Temporal Delimiter", while the same stream with a TD OBU
+  (`0x12 0x00`) inserted per temporal unit decodes **60/60**. This is a
+  concrete requirement for Phase K: an AV1 rect payload must carry a
+  TD OBU, or the client must insert one before its decoder — the RFB
+  video rect format has no extradata channel to carry headers out of
+  band. (In-process verification in the bench remains unresolved even
+  with TD + `av1_frame_merge` applied, so the bench reports **ENC-OK**
+  rather than claiming a pass it did not observe; the external CLI
+  evidence is what establishes stream validity.)
+- Rate control differs sharply per vendor at the same nominal QP 25:
+  RDNA3 AV1 emits 1631 KB where Vega 11 H.264 emits 994 KB for the same
+  content — codec/driver defaults are not comparable across vendors, so
+  Phase J's quality mapping table must be tuned per backend.
+
 ## Phase I — AVX-512 tier · state: **COMPLETE**
 
 ### What was built
@@ -617,39 +688,22 @@ tests; E2E (which exercises the new timer path and writeFd) passes.
 
 ---
 
-## Blocked
+## Resolved access notes
 
-### devbox1.bba (RX 7600 + 12th-gen Intel) — no access
-
-Every local key was rejected for both `vncuser` and `bba`:
-
-```
-vncuser@devbox1.bba: Permission denied (publickey,gssapi-keyex,gssapi-with-mic)
-```
-
-Tried: `~/.ssh/id_ed25519`, `id_ed25519_meow`, `github_key2.priv`, and
-the agent (empty). `~/.ssh/config` has a `devbox1` entry pointing at
-`~/.ssh/lmpshared.priv` (user `bba`) — **that key file does not exist
-on this machine**. Either that private key needs restoring here, or
-this box's public key needs adding to devbox1's
-`~vncuser/.ssh/authorized_keys`.
-
-What is queued for it once reachable:
-
-- **Phase J (NVENC/VAAPI backend matrix)** — the RX 7600 (RDNA3) has a
-  working VCN encoder, so the Phase E VAAPI leg can be measured on
-  hardware that is genuinely fast at encode (unlike the Vega 11, where
-  hardware wall time was *worse* than improved software). Also the
-  first chance to check the `async_depth=1` finding on a second driver.
-- **AV1 hardware encode** (RDNA3) — Phase K's headline codec.
-- **12th-gen Intel** — confirms the fleet analysis's claim that AVX-512
-  is fused off on consumer parts (the tier should cleanly fall back to
-  AVX2), and gives a second AVX2 data point between Zen1 and Skylake-SP.
+- **devbox1.bba** — reachable with `~/.ssh/lmpshared.priv` (the key
+  `common.sh` already expects). The DRI render nodes are
+  `root:vglusers` mode `crw-rw----`, so the login user must also be in
+  `vglusers`; `video`/`render` membership is not enough and libva
+  reports the resulting failure as a bare "No VA display found", which
+  reads like missing hardware.
+- **supercomputer.bba** — password auth (`SSHPASS`), no GPU work needed.
 
 ## Remaining work (not started)
 
 - **Phase J/K/L** — NVENC leg + backend unification, HEVC(51)/AV1(52),
-  GPU JPEG wiring. All need hardware not currently reachable.
+  GPU JPEG wiring. NVIDIA hardware is still unavailable; the AMD/Intel
+  legs are now measurable (see the fleet section). Phase K must carry
+  the AV1 Temporal-Delimiter finding into its payload format.
 - **Encode off the event thread** — deferred from A and F; the piece
   that would reclaim the VAAPI GPU-wait measured in Phase E.
 - **§7 adaptive hybrid encoder** (`README.ai-todo.md`) — deliberately
