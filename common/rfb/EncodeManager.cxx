@@ -24,6 +24,7 @@
 #endif
 
 #include <stdlib.h>
+#include <sys/time.h>
 
 #include <algorithm>
 #include <atomic>
@@ -73,6 +74,12 @@ static core::LogWriter vlog("EncodeManager");
 // Number of threads to use when encoding a frame buffer update. A value
 // of 0 means "auto", which uses roughly a quarter of the available CPU
 // cores. A value of 1 disables threading entirely (serial encoding).
+static core::IntParameter statsInterval("StatsInterval",
+  "Log encoding throughput (updates/s, pixels/s, wire bandwidth, "
+  "compression ratio and encode time) every N seconds. 0 disables the "
+  "periodic report; the end-of-session summary is unaffected.",
+  0, 0, 3600);
+
 static core::IntParameter encodeThreads("EncodeThreads",
   "Number of threads to use for encoding frame buffer updates. "
   "0 means automatic (a quarter of the available CPU cores), "
@@ -299,6 +306,10 @@ EncodeManager::EncodeManager(SConnection* conn_)
 #endif
 
   updates = 0;
+  statsUpdates = 0;
+  statsPixels = statsBytes = statsEquivalent = 0;
+  statsEncodeMs = 0;
+  gettimeofday(&statsLastReport, nullptr);
   memset(&copyStats, 0, sizeof(copyStats));
   memset(&h264Stats, 0, sizeof(h264Stats));
   stats.resize(encoderClassMax);
@@ -331,6 +342,57 @@ EncodeManager::~EncodeManager()
 
   // workers (and their encoders) are cleaned up automatically via
   // unique_ptr / WorkerContext destructor.
+}
+
+// Throughput since the previous report. Totals are read from the same
+// counters logStats() uses, so the periodic and end-of-session numbers
+// can never disagree.
+void EncodeManager::reportPeriodicStats(double encodeMs)
+{
+  struct timeval now;
+  double elapsed;
+
+  unsigned long long pixels, bytes, equivalent;
+
+  statsUpdates++;
+  statsEncodeMs += encodeMs;
+
+  gettimeofday(&now, nullptr);
+  elapsed = (now.tv_sec - statsLastReport.tv_sec) +
+            (now.tv_usec - statsLastReport.tv_usec) / 1000000.0;
+  if (elapsed < (double)statsInterval)
+    return;
+
+  pixels = bytes = equivalent = 0;
+  for (const std::vector<EncoderStats>& cls : stats) {
+    for (const EncoderStats& st : cls) {
+      pixels += st.pixels;
+      bytes += st.bytes;
+      equivalent += st.equivalent;
+    }
+  }
+  pixels += copyStats.pixels + h264Stats.pixels;
+  bytes += copyStats.bytes + h264Stats.bytes;
+  equivalent += copyStats.equivalent + h264Stats.equivalent;
+
+  unsigned long long dPixels = pixels - statsPixels;
+  unsigned long long dBytes = bytes - statsBytes;
+  unsigned long long dEquiv = equivalent - statsEquivalent;
+
+  vlog.info("stats: %.1f updates/s, %.1f Mpixel/s, %.2f Mbit/s wire, "
+            "1:%.1f ratio, %.1f ms/update encode",
+            statsUpdates / elapsed,
+            dPixels / elapsed / 1e6,
+            dBytes * 8.0 / elapsed / 1e6,
+            dBytes ? (double)dEquiv / dBytes : 0.0,
+            statsUpdates ? statsEncodeMs / statsUpdates : 0.0);
+
+  statsPixels = pixels;
+  statsBytes = bytes;
+  statsEquivalent = equivalent;
+  statsUpdates = 0;
+  statsEncodeMs = 0;
+  statsLastReport = now;
 }
 
 void EncodeManager::logStats()
@@ -492,7 +554,19 @@ void EncodeManager::forceRefresh(const core::Region& req)
 void EncodeManager::writeUpdate(const UpdateInfo& ui, const PixelBuffer* pb,
                                 const RenderedCursor* renderedCursor)
 {
+  struct timeval encStart;
+
+  if (statsInterval > 0)
+    gettimeofday(&encStart, nullptr);
+
   doUpdate(true, ui.changed, ui.copied, ui.copy_delta, pb, renderedCursor);
+
+  if (statsInterval > 0) {
+    struct timeval encEnd;
+    gettimeofday(&encEnd, nullptr);
+    reportPeriodicStats((encEnd.tv_sec - encStart.tv_sec) * 1000.0 +
+                        (encEnd.tv_usec - encStart.tv_usec) / 1000.0);
+  }
 
   recentlyChangedRegion.assign_union(ui.changed);
   recentlyChangedRegion.assign_union(ui.copied);

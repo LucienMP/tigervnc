@@ -33,6 +33,8 @@ namespace core {
   struct Rect;
 }
 
+#include <sys/time.h>
+
 namespace rdr {
   class MemOutStream;
 }
@@ -56,6 +58,9 @@ namespace rfb {
   private:
     void logStats();
 
+    // Periodic throughput report (see the StatsInterval parameter).
+    void reportPeriodicStats();
+
     void setThreadException();
     void throwThreadException();
 
@@ -71,6 +76,13 @@ namespace rfb {
     };
 
     DecoderStats stats[encodingMax+1];
+
+    // Periodic-report baseline; deltas are taken against stats[] so the
+    // periodic and end-of-session numbers cannot disagree.
+    unsigned statsRects;
+    unsigned long long statsPixels, statsBytes, statsEquivalent;
+    struct timeval statsLastReport;
+
     size_t beforePos;
 
     struct QueueEntry {

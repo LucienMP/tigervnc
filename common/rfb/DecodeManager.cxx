@@ -23,6 +23,7 @@
 #include <assert.h>
 #include <string.h>
 
+#include <core/Configuration.h>
 #include <core/LogWriter.h>
 #include <core/Region.h>
 #include <core/i18n.h>
@@ -39,6 +40,12 @@ using namespace rfb;
 
 static core::LogWriter vlog("DecodeManager");
 
+static core::IntParameter decodeStatsInterval("StatsInterval",
+  "Log decoding throughput (rects/s, pixels/s, wire bandwidth and "
+  "compression ratio) every N seconds. 0 disables the periodic report; "
+  "the end-of-session summary is unaffected.",
+  0, 0, 3600);
+
 DecodeManager::DecodeManager(CConnection *conn_) :
   conn(conn_), partialEntry(nullptr), threadException(nullptr)
 {
@@ -47,6 +54,10 @@ DecodeManager::DecodeManager(CConnection *conn_) :
   memset(decoders, 0, sizeof(decoders));
 
   memset(stats, 0, sizeof(stats));
+
+  statsRects = 0;
+  statsPixels = statsBytes = statsEquivalent = 0;
+  gettimeofday(&statsLastReport, nullptr);
 
   cpuCount = std::thread::hardware_concurrency();
   if (cpuCount == 0) {
@@ -189,6 +200,48 @@ bool DecodeManager::decodeRect(const core::Rect& r, int encoding,
   return true;
 }
 
+// Throughput since the previous report; totals come from the same
+// counters logStats() uses.
+void DecodeManager::reportPeriodicStats()
+{
+  struct timeval now;
+  double elapsed;
+
+  unsigned rects = 0;
+  unsigned long long pixels = 0, bytes = 0, equivalent = 0;
+
+  gettimeofday(&now, nullptr);
+  elapsed = (now.tv_sec - statsLastReport.tv_sec) +
+            (now.tv_usec - statsLastReport.tv_usec) / 1000000.0;
+  if (elapsed < (double)decodeStatsInterval)
+    return;
+
+  for (size_t i = 0; i < (sizeof(stats)/sizeof(stats[0])); i++) {
+    rects += stats[i].rects;
+    pixels += stats[i].pixels;
+    bytes += stats[i].bytes;
+    equivalent += stats[i].equivalent;
+  }
+
+  unsigned dRects = rects - statsRects;
+  unsigned long long dPixels = pixels - statsPixels;
+  unsigned long long dBytes = bytes - statsBytes;
+  unsigned long long dEquiv = equivalent - statsEquivalent;
+
+  vlog.info("stats: %.1f rects/s, %.1f Mpixel/s, %.2f Mbit/s wire, "
+            "1:%.1f ratio",
+            dRects / elapsed,
+            dPixels / elapsed / 1e6,
+            dBytes * 8.0 / elapsed / 1e6,
+            dBytes ? (double)dEquiv / dBytes : 0.0);
+
+  statsRects = rects;
+  statsPixels = pixels;
+  statsBytes = bytes;
+  statsEquivalent = equivalent;
+  statsLastReport = now;
+}
+
 void DecodeManager::flush()
 {
   std::unique_lock<std::mutex> lock(queueMutex);
@@ -199,6 +252,9 @@ void DecodeManager::flush()
   lock.unlock();
 
   throwThreadException();
+  if (decodeStatsInterval > 0)
+    reportPeriodicStats();
+
 }
 
 void DecodeManager::logStats()

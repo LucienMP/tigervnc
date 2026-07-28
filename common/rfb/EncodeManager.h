@@ -30,6 +30,7 @@
 #include <thread>
 
 #include <stdint.h>
+#include <sys/time.h>
 
 #include <core/Region.h>
 #include <core/Timer.h>
@@ -54,6 +55,11 @@ namespace rfb {
     ~EncodeManager();
 
     void logStats();
+
+    // Periodic throughput report (see the StatsInterval parameter).
+    // Called at the end of each update; logs and resets when the
+    // interval has elapsed.
+    void reportPeriodicStats(double encodeMs);
 
     // Hack to let ConnParams calculate the client's preferred encoding
     static bool supported(int encoding);
@@ -194,6 +200,11 @@ namespace rfb {
     typedef std::vector< std::vector<struct EncoderStats> > StatsVector;
 
     unsigned updates;
+    // Periodic-report accumulators; deltas since the last report.
+    unsigned statsUpdates;
+    unsigned long long statsPixels, statsBytes, statsEquivalent;
+    double statsEncodeMs;
+    struct timeval statsLastReport;
     EncoderStats copyStats;
     EncoderStats h264Stats;
     StatsVector stats;

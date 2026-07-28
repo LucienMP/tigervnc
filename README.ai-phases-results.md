@@ -1,6 +1,6 @@
 # Phase implementation results
 
-**Status: phases A–I plus M all COMPLETE** (branch chain `PhaseA`…`PhaseI`, one
+**Status: phases A–I plus M and N all COMPLETE** (branch chain `PhaseA`…`PhaseI`, one
 commit per phase, every phase with tests and measured numbers).
 
 Headline results vs the `speedups-rebased` baseline:
@@ -18,6 +18,7 @@ Headline results vs the `speedups-rebased` baseline:
 | AVX-512 tier (Xeon Gold 6146) | monoPack **16.6×** scalar / 1.61× over AVX2; runLength 11.6× (I) |
 | encperf CPU (encoding), cumulative | 21.9 → ~19.6 ms (−11%) with ratio unchanged |
 | Startup capability report | every encoding/device/CPU feature states why it is unavailable (M) |
+| Runtime throughput metrics | `StatsInterval` on server and viewer: rate, bandwidth, ratio, encode ms (N) |
 | Test suite | 10 → **17 passed** / 0 failed (8 new lmpMisc harnesses + 2 bench tools) |
 
 Hardware used: local Ryzen 5 PRO 2400G (Zen1, AVX2, Vega 11 VAAPI);
@@ -404,6 +405,69 @@ capture path live).
 - The X6 "double-buffer" roadmap item is partially subsumed: the scratch
   segment exists now, but true capture/encode overlap still needs
   encode-off-thread, which remains deferred.
+
+## Phase N — runtime throughput metrics · state: **COMPLETE**
+
+### What existed before
+
+Only end-of-session summaries, and one compile-time trace:
+
+| Facility | Side | When |
+| --- | --- | --- |
+| `EncodeManager::logStats()` | server | destructor only — i.e. at client disconnect |
+| `DecodeManager::logStats()` | viewer | destructor only |
+| `ComparingUpdateTracker::logStats()` | server | on resize/close, at `debug` level |
+| `Congestion::debugTrace()` | server | **compiled out** unless `CONGESTION_TRACE` is defined at build time |
+
+Nothing periodic, nothing switchable at runtime: you could not see
+throughput while a session was running, only a total after it ended.
+
+### What was added
+
+A `StatsInterval` parameter (seconds, 0 = off) on **both** sides,
+reported from the existing per-update hot paths — no timers, one clock
+read per update:
+
+- **Server** (`EncodeManager::writeUpdate`): `updates/s, Mpixel/s,
+  Mbit/s wire, compression ratio, ms/update encode`. The encode-time
+  figure is new — nothing measured it before.
+- **Viewer** (`DecodeManager::flush`): `rects/s, Mpixel/s, Mbit/s wire,
+  compression ratio`.
+
+Deltas are taken against the same counters `logStats()` uses, so the
+periodic and end-of-session numbers can never disagree. Both are off by
+default and the end-of-session summaries are untouched.
+
+### Verified live
+
+Server, under synthetic damage (Raw-only test client, hence 1:1):
+
+```
+EncodeManager: stats: 2.5 updates/s, 2.3 Mpixel/s, 74.18 Mbit/s wire,
+               1:1.0 ratio, 6.1 ms/update encode
+```
+
+Viewer, against the real server with Tight:
+
+```
+DecodeManager: stats: 250.2 rects/s, 2.2 Mpixel/s, 1.93 Mbit/s wire,
+               1:37.0 ratio
+```
+
+`goTestAll.sh`: **17 passed / 0 failed / 1 skipped**.
+
+### Still not exposed (candidates)
+
+- `Congestion::getBandwidth()` already computes a live link-capacity
+  estimate and `baseRTT` is tracked — both are used internally for flow
+  control and never surfaced. Adding them to the server line would
+  distinguish "we are sending 74 Mbit/s" from "the link can take N".
+- `ComparingUpdateTracker`'s pixels-in/out ratio (how much the comparer
+  saves) is `debug`-level and only on resize.
+- Per-encoder-class breakdown per interval (the end-of-session summary
+  has it; the periodic line is aggregate).
+
+---
 
 ## Phase M — startup capability report · state: **COMPLETE**
 
