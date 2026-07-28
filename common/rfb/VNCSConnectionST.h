@@ -29,6 +29,8 @@
 
 #include <map>
 
+#include <sys/time.h>
+
 #include <core/Timer.h>
 
 #include <rfb/Congestion.h>
@@ -120,6 +122,14 @@ namespace rfb {
     const char* getPeerEndpoint() const {return peerEndpoint.c_str();}
 
   private:
+    // Periodic link report (see StatsInterval); counts updates dropped
+    // because the transport was congested.
+    void reportLinkStats();
+
+    unsigned statsCongestedDrops;
+    struct timeval statsLinkLastReport;
+
+
     // SConnection callbacks
 
     // These methods are invoked as callbacks from processMsg(

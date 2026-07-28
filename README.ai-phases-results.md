@@ -456,16 +456,68 @@ DecodeManager: stats: 250.2 rects/s, 2.2 Mpixel/s, 1.93 Mbit/s wire,
 
 `goTestAll.sh`: **17 passed / 0 failed / 1 skipped**.
 
+### Extended metric set
+
+The report was then widened to cover data volume, machine resources and
+the link, since a rate alone cannot tell you *why* a session is slow:
+
+**Server** — three lines per interval:
+
+```
+stats: 18.9 updates/s, 2.3 Mpixel/s, 2.63 Mbit/s wire, 1:27.8 ratio,
+       encode 0.7 ms/update (max 16.7)
+stats: totals 1.29 MiB sent vs 35.9 MiB raw (1:27.8), 126 updates,
+       9.42 M pixels
+stats: CPU 0.09 cores (process, all threads), 1% of wall in encode,
+       67/78 updates went parallel, 8.6 subrects/update, RSS 97 MiB,
+       GPU 11% busy
+VNCSConnST: stats: link estimate 196.61 Mbit/s, base RTT not yet
+       measured, 4 updates deferred by congestion in 4s
+```
+
+Added over the first cut: **cumulative sent vs raw-equivalent bytes**
+(the compression saving in absolute terms, not just a ratio); **max
+encode time** alongside the mean, because tail latency is what is felt;
+**process CPU in cores** and **RSS** via getrusage/procfs; **GPU busy
+percent** from sysfs (`gpu_busy_percent`, amdgpu/i915); **parallel-path
+share and subrects per update**, which measure whether Phase A's
+threading gate is actually engaging; and the **link estimate, base RTT
+and congestion deferrals** from `Congestion`, which computed all three
+internally and never surfaced them.
+
+**Viewer** stays a single line (rects/s, Mpixel/s, Mbit/s, ratio) —
+verified to agree with the server: 2.63 vs 2.64 Mbit/s and 1:27.8 vs
+1:27.7 across the same session.
+
+### Three defects the live test caught in my own metrics
+
+1. **`base RTT 4294967295 ms`** — `baseRTT` starts at `UINT_MAX` until
+   the first measurement lands; the sentinel was printed as a number.
+   Now reports "not yet measured".
+2. **A bogus "encode parallelism 12.79x"** — it divided *whole-process*
+   CPU (capture, compare, X traffic, every thread) by encode-only wall
+   time, which cannot be a parallelism figure and overstated threading
+   wildly. Replaced with two things that are true: process CPU in cores,
+   and the percentage of wall time actually spent inside the encoder.
+3. **A duplicate `StatsInterval` parameter** — the encode and decode
+   sides each registered one, so any binary linking both halves
+   (encperf, the unit tests) hit exactly the "Multiple parameters named"
+   trap `README.ai-todo.md` §1.2 warns about. Consolidated into a single
+   definition in the shared `rfb` library (`ResourceStats.cxx`).
+
 ### Still not exposed (candidates)
 
-- `Congestion::getBandwidth()` already computes a live link-capacity
-  estimate and `baseRTT` is tracked — both are used internally for flow
-  control and never surfaced. Adding them to the server line would
-  distinguish "we are sending 74 Mbit/s" from "the link can take N".
 - `ComparingUpdateTracker`'s pixels-in/out ratio (how much the comparer
   saves) is `debug`-level and only on resize.
 - Per-encoder-class breakdown per interval (the end-of-session summary
   has it; the periodic line is aggregate).
+- Capture (`grabRegion`) and compare time as separate figures — the
+  encode line covers only the encoder, so the rest of the frame budget
+  is currently invisible.
+- Client-side decode CPU and render/present time (fbperf measures the
+  latter offline, but not in a live session).
+- GPU busy% is whole-device, not this process's share; with other GPU
+  clients running it overstates our use.
 
 ---
 

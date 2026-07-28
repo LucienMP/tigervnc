@@ -203,7 +203,10 @@ namespace rfb {
     // Periodic-report accumulators; deltas since the last report.
     unsigned statsUpdates;
     unsigned long long statsPixels, statsBytes, statsEquivalent;
-    double statsEncodeMs;
+    double statsEncodeMs, statsEncodeMaxMs;
+    double statsCpuSeconds;
+    unsigned statsParallelUpdates;
+    unsigned long long statsSubRects;
     struct timeval statsLastReport;
     EncoderStats copyStats;
     EncoderStats h264Stats;

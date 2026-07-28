@@ -44,6 +44,7 @@
 #include <rfb/Encoder.h>
 #include <rfb/Palette.h>
 #include <rfb/SConnection.h>
+#include <rfb/ServerCore.h>
 #include <rfb/SMsgWriter.h>
 #include <rfb/UpdateTracker.h>
 #include <rfb/encodings.h>
@@ -60,6 +61,7 @@
 #endif
 #include <rfb/VaapiJpegBackend.h>
 #include <rfb/EncodeManagerSIMD.h>
+#include <rfb/ResourceStats.h>
 #include <rfb/EncodeManagerAVX512.h>
 #include <rfb/opt/RLEHeuristic.h>
 #include <rfb/opt/SolidRegion.h>
@@ -74,12 +76,6 @@ static core::LogWriter vlog("EncodeManager");
 // Number of threads to use when encoding a frame buffer update. A value
 // of 0 means "auto", which uses roughly a quarter of the available CPU
 // cores. A value of 1 disables threading entirely (serial encoding).
-static core::IntParameter statsInterval("StatsInterval",
-  "Log encoding throughput (updates/s, pixels/s, wire bandwidth, "
-  "compression ratio and encode time) every N seconds. 0 disables the "
-  "periodic report; the end-of-session summary is unaffected.",
-  0, 0, 3600);
-
 static core::IntParameter encodeThreads("EncodeThreads",
   "Number of threads to use for encoding frame buffer updates. "
   "0 means automatic (a quarter of the available CPU cores), "
@@ -308,7 +304,10 @@ EncodeManager::EncodeManager(SConnection* conn_)
   updates = 0;
   statsUpdates = 0;
   statsPixels = statsBytes = statsEquivalent = 0;
-  statsEncodeMs = 0;
+  statsEncodeMs = statsEncodeMaxMs = 0;
+  statsCpuSeconds = processCpuSeconds();
+  statsParallelUpdates = 0;
+  statsSubRects = 0;
   gettimeofday(&statsLastReport, nullptr);
   memset(&copyStats, 0, sizeof(copyStats));
   memset(&h264Stats, 0, sizeof(h264Stats));
@@ -356,11 +355,13 @@ void EncodeManager::reportPeriodicStats(double encodeMs)
 
   statsUpdates++;
   statsEncodeMs += encodeMs;
+  if (encodeMs > statsEncodeMaxMs)
+    statsEncodeMaxMs = encodeMs;
 
   gettimeofday(&now, nullptr);
   elapsed = (now.tv_sec - statsLastReport.tv_sec) +
             (now.tv_usec - statsLastReport.tv_usec) / 1000000.0;
-  if (elapsed < (double)statsInterval)
+  if (elapsed < (double)statsIntervalSecs())
     return;
 
   pixels = bytes = equivalent = 0;
@@ -379,19 +380,60 @@ void EncodeManager::reportPeriodicStats(double encodeMs)
   unsigned long long dBytes = bytes - statsBytes;
   unsigned long long dEquiv = equivalent - statsEquivalent;
 
+  double cpuNow = processCpuSeconds();
+  double dCpu = cpuNow - statsCpuSeconds;
+
   vlog.info("stats: %.1f updates/s, %.1f Mpixel/s, %.2f Mbit/s wire, "
-            "1:%.1f ratio, %.1f ms/update encode",
+            "1:%.1f ratio, encode %.1f ms/update (max %.1f)",
             statsUpdates / elapsed,
             dPixels / elapsed / 1e6,
             dBytes * 8.0 / elapsed / 1e6,
             dBytes ? (double)dEquiv / dBytes : 0.0,
-            statsUpdates ? statsEncodeMs / statsUpdates : 0.0);
+            statsUpdates ? statsEncodeMs / statsUpdates : 0.0,
+            statsEncodeMaxMs);
+
+  // Totals let a long session be judged without summing log lines, and
+  // make the saving explicit rather than implied by a ratio.
+  vlog.info("stats: totals %s sent vs %s raw (1:%.1f), %u updates, "
+            "%s pixels",
+            core::iecPrefix(bytes, "B").c_str(),
+            core::iecPrefix(equivalent, "B").c_str(),
+            bytes ? (double)equivalent / bytes : 0.0,
+            updates,
+            core::siPrefix(pixels, "").c_str());
+
+  // dCpu/elapsed is cores-worth-of-CPU for the whole process. Note it
+  // is NOT an encode-parallelism figure: it includes capture, compare,
+  // X traffic and every other thread, so dividing it by encode wall
+  // time would silently overstate threading. What can be stated
+  // honestly per interval is how much of the wall clock was spent
+  // inside the encoder, and how many updates took the parallel path.
+  double encodeWallSec = statsEncodeMs / 1000.0;
+  int gpu = gpuBusyPercent();
+  char gpuBuf[32];
+  if (gpu >= 0)
+    snprintf(gpuBuf, sizeof(gpuBuf), ", GPU %d%% busy", gpu);
+  else
+    gpuBuf[0] = '\0';
+
+  vlog.info("stats: CPU %.2f cores (process, all threads), %.0f%% of wall "
+            "in encode, %u/%u updates went parallel, %.1f subrects/update, "
+            "RSS %s%s",
+            dCpu / elapsed,
+            elapsed > 0 ? encodeWallSec / elapsed * 100.0 : 0.0,
+            statsParallelUpdates, statsUpdates,
+            statsUpdates ? (double)statsSubRects / statsUpdates : 0.0,
+            core::iecPrefix(processRssBytes(), "B").c_str(),
+            gpuBuf);
 
   statsPixels = pixels;
   statsBytes = bytes;
   statsEquivalent = equivalent;
   statsUpdates = 0;
-  statsEncodeMs = 0;
+  statsEncodeMs = statsEncodeMaxMs = 0;
+  statsCpuSeconds = cpuNow;
+  statsParallelUpdates = 0;
+  statsSubRects = 0;
   statsLastReport = now;
 }
 
@@ -556,12 +598,12 @@ void EncodeManager::writeUpdate(const UpdateInfo& ui, const PixelBuffer* pb,
 {
   struct timeval encStart;
 
-  if (statsInterval > 0)
+  if (statsIntervalSecs() > 0)
     gettimeofday(&encStart, nullptr);
 
   doUpdate(true, ui.changed, ui.copied, ui.copy_delta, pb, renderedCursor);
 
-  if (statsInterval > 0) {
+  if (statsIntervalSecs() > 0) {
     struct timeval encEnd;
     gettimeofday(&encEnd, nullptr);
     reportPeriodicStats((encEnd.tv_sec - encStart.tv_sec) * 1000.0 +
@@ -1292,11 +1334,14 @@ void EncodeManager::writeRects(const core::Region& changed,
   if (tightActive && effThreads > 4)
     effThreads = 4;
 
+  statsSubRects += subRects.size();
+
   if (nThreads <= 1 || zrleActive ||
       subRects.size() < effThreads * MinParallelRectsPerThread) {
     for (rect = subRects.begin(); rect != subRects.end(); ++rect)
       writeSubRect(*rect, pb);
   } else {
+    statsParallelUpdates++;
     writeRectsParallel(subRects, pb);
   }
 }

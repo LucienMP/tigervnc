@@ -31,6 +31,7 @@
 
 #include <rfb/CConnection.h>
 #include <rfb/DecodeManager.h>
+#include <rfb/ResourceStats.h>
 #include <rfb/Decoder.h>
 #include <rfb/Exception.h>
 
@@ -39,12 +40,6 @@
 using namespace rfb;
 
 static core::LogWriter vlog("DecodeManager");
-
-static core::IntParameter decodeStatsInterval("StatsInterval",
-  "Log decoding throughput (rects/s, pixels/s, wire bandwidth and "
-  "compression ratio) every N seconds. 0 disables the periodic report; "
-  "the end-of-session summary is unaffected.",
-  0, 0, 3600);
 
 DecodeManager::DecodeManager(CConnection *conn_) :
   conn(conn_), partialEntry(nullptr), threadException(nullptr)
@@ -213,7 +208,7 @@ void DecodeManager::reportPeriodicStats()
   gettimeofday(&now, nullptr);
   elapsed = (now.tv_sec - statsLastReport.tv_sec) +
             (now.tv_usec - statsLastReport.tv_usec) / 1000000.0;
-  if (elapsed < (double)decodeStatsInterval)
+  if (elapsed < (double)statsIntervalSecs())
     return;
 
   for (size_t i = 0; i < (sizeof(stats)/sizeof(stats[0])); i++) {
@@ -252,7 +247,7 @@ void DecodeManager::flush()
   lock.unlock();
 
   throwThreadException();
-  if (decodeStatsInterval > 0)
+  if (statsIntervalSecs() > 0)
     reportPeriodicStats();
 
 }

@@ -153,7 +153,7 @@ target_sources(rfb PRIVATE VaapiJpegBackend.cxx)
 
 # Startup capability report: used by both the servers and the viewer,
 # so it lives in the common library.
-target_sources(rfb PRIVATE CapabilityReport.cxx)
+target_sources(rfb PRIVATE CapabilityReport.cxx ResourceStats.cxx)
 if(ZSTD_FOUND)
   target_include_directories(rfb SYSTEM PRIVATE ${ZSTD_INCLUDE_DIRS})
 endif()

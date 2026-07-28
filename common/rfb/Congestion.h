@@ -51,6 +51,13 @@ namespace rfb {
     // per second.
     size_t getBandwidth();
 
+    // Round trip time estimates, in milliseconds. The base RTT is the
+    // minimum seen (propagation delay); the safe baseline is what the
+    // congestion control currently assumes. Both are computed for flow
+    // control anyway; exposing them makes "the link is slow" and "the
+    // server is slow" distinguishable from a log.
+    unsigned getBaseRTT() const { return baseRTT; }
+
     // debugTrace() writes the current congestion window, as well as the
     // congestion window of the underlying TCP layer, to the specified
     // file

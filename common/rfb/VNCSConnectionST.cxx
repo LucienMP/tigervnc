@@ -40,6 +40,7 @@
 #include <rfb/KeyRemapper.h>
 #include <rfb/KeysymStr.h>
 #include <rfb/Security.h>
+#include <rfb/ResourceStats.h>
 #include <rfb/ServerCore.h>
 #include <rfb/SMsgWriter.h>
 #include <rfb/VNCServerST.h>
@@ -76,6 +77,9 @@ VNCSConnectionST::VNCSConnectionST(VNCServerST* server_, network::Socket *s,
     continuousUpdates(false), encodeManager(this), idleTimer(this),
     pointerEventTime(0), clientHasCursor(false)
 {
+  statsCongestedDrops = 0;
+  gettimeofday(&statsLinkLastReport, nullptr);
+
   socketTimer.start(core::secsToMillis(LOGIN_GRACE_TIME));
 
   setStreams(&sock->inStream(), &sock->outStream());
@@ -922,6 +926,44 @@ bool VNCSConnectionST::isCongested()
 }
 
 
+// Link-side view of the session: what the congestion control believes
+// about the path, plus how often it had to hold updates back. The
+// encoder's line says how fast we can produce data; this says whether
+// the link can take it.
+void VNCSConnectionST::reportLinkStats()
+{
+  struct timeval now;
+  double elapsed;
+
+  if (statsIntervalSecs() <= 0)
+    return;
+
+  gettimeofday(&now, nullptr);
+  elapsed = (now.tv_sec - statsLinkLastReport.tv_sec) +
+            (now.tv_usec - statsLinkLastReport.tv_usec) / 1000000.0;
+  if (elapsed < (double)statsIntervalSecs())
+    return;
+
+  size_t bw = congestion.getBandwidth();
+  unsigned rtt = congestion.getBaseRTT();
+  char rttBuf[32];
+
+  // baseRTT starts at UINT_MAX and stays there until the first
+  // measurement lands; printing the sentinel as a number is worse than
+  // saying nothing.
+  if (rtt == (unsigned)-1)
+    snprintf(rttBuf, sizeof(rttBuf), "not yet measured");
+  else
+    snprintf(rttBuf, sizeof(rttBuf), "%u ms", rtt);
+
+  vlog.info("stats: link estimate %.2f Mbit/s, base RTT %s, "
+            "%u updates deferred by congestion in %.0fs",
+            bw * 8.0 / 1e6, rttBuf, statsCongestedDrops, elapsed);
+
+  statsCongestedDrops = 0;
+  statsLinkLastReport = now;
+}
+
 void VNCSConnectionST::writeFramebufferUpdate()
 {
   congestion.updatePosition(sock->outStream().length());
@@ -945,8 +987,11 @@ void VNCSConnectionST::writeFramebufferUpdate()
 
   // Check that we actually have some space on the link and retry in a
   // bit if things are congested.
-  if (isCongested())
+  if (isCongested()) {
+    statsCongestedDrops++;
+    reportLinkStats();
     return;
+  }
 
   // Updates often consists of many small writes, and in continuous
   // mode, we will also have small fence messages around the update. We
@@ -960,6 +1005,8 @@ void VNCSConnectionST::writeFramebufferUpdate()
 
   // Then real data (if possible)
   writeDataUpdate();
+
+  reportLinkStats();
 
   getOutStream()->cork(false);
 
