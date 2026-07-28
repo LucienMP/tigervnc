@@ -43,6 +43,7 @@
 #ifdef HAVE_PAM
 #include <rfb/UnixPasswordValidator.h>
 #endif
+#include <rfb/CapabilityReport.h>
 #include <rfb/VNCServerST.h>
 
 #include <network/TcpSocket.h>
@@ -369,6 +370,11 @@ int main(int argc, char** argv)
   signal(SIGTERM, CleanupSignalHandler);
 
   std::list<network::SocketListener*> listeners;
+
+  // What acceleration this build and machine can use, and why anything
+  // is unavailable. Emitted before the listeners so it is the first
+  // thing in a support log.
+  rfb::logCapabilities(rfb::capabilityServer);
 
   try {
     TXWindow::init(dpy,"x0vncserver");

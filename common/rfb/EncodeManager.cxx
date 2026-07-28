@@ -245,7 +245,8 @@ EncodeManager::EncodeManager(SConnection* conn_)
   if (nThreads < 1)
     nThreads = 1;
 
-  vaapiLogCapabilities();
+  // Capability probing happens once at startup (see
+  // rfb::logCapabilities), not per connection.
 
   poolGeneration = 0;
   poolParticipants = 0;

@@ -150,6 +150,18 @@ endif()
 # (VaapiJpegBackend.cxx compiles to a no-op factory unless HAVE_VAAPI is
 # defined).
 target_sources(rfb PRIVATE VaapiJpegBackend.cxx)
+
+# Startup capability report: used by both the servers and the viewer,
+# so it lives in the common library.
+target_sources(rfb PRIVATE CapabilityReport.cxx)
+if(ZSTD_FOUND)
+  target_include_directories(rfb SYSTEM PRIVATE ${ZSTD_INCLUDE_DIRS})
+endif()
+if(ENABLE_H264 AND AVCODEC_FOUND)
+  target_include_directories(rfb SYSTEM PRIVATE ${AVCODEC_INCLUDE_DIRS}
+                             ${AVUTIL_INCLUDE_DIRS})
+  target_link_libraries(rfb ${AVCODEC_LIBRARIES} ${AVUTIL_LIBRARIES})
+endif()
 if(ENABLE_VAAPI AND VAAPI_FOUND)
   target_include_directories(rfb SYSTEM PUBLIC ${VAAPI_INCLUDE_DIRS})
   target_link_libraries(rfb ${VAAPI_LIBRARIES})

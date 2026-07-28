@@ -40,6 +40,10 @@ namespace rfb {
   // encode-capable profile found.  Safe to call at any time; performs no
   // persistent allocation.  No-op when built without ENABLE_VAAPI.
   void vaapiLogCapabilities();
+
+  // Detailed startup report: per render node permissions, driver and
+  // encode entrypoints, each with a reason when unavailable.
+  void vaapiReportNodes();
 }
 
 #endif

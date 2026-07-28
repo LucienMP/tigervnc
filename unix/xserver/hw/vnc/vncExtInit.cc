@@ -33,6 +33,7 @@
 #include <core/Region.h>
 #include <core/i18n.h>
 
+#include <rfb/CapabilityReport.h>
 #include <rfb/ServerCore.h>
 #include <rdr/HexOutStream.h>
 #include <rfb/ledStates.h>
@@ -183,6 +184,10 @@ void vncExtensionInit(void)
 
   if (vncGetScreenCount() > MAXSCREENS)
     vncFatalError(_("Too many screens for VNC extension\n"));
+
+  // What acceleration this build and machine can use, and why anything
+  // is unavailable (see rfb::logCapabilities).
+  rfb::logCapabilities(rfb::capabilityServer);
 
   vncAddExtension();
 

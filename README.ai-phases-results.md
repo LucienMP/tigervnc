@@ -1,6 +1,6 @@
 # Phase implementation results
 
-**Status: phases A–I all COMPLETE** (branch chain `PhaseA`…`PhaseI`, one
+**Status: phases A–I plus M all COMPLETE** (branch chain `PhaseA`…`PhaseI`, one
 commit per phase, every phase with tests and measured numbers).
 
 Headline results vs the `speedups-rebased` baseline:
@@ -17,7 +17,8 @@ Headline results vs the `speedups-rebased` baseline:
 | TightZstd (private encoding) | 1.22× encode, −57% bytes vs zlib on the test corpus (H) |
 | AVX-512 tier (Xeon Gold 6146) | monoPack **16.6×** scalar / 1.61× over AVX2; runLength 11.6× (I) |
 | encperf CPU (encoding), cumulative | 21.9 → ~19.6 ms (−11%) with ratio unchanged |
-| Test suite | 10 → **16 passed** / 0 failed (7 new lmpMisc harnesses + 2 bench tools) |
+| Startup capability report | every encoding/device/CPU feature states why it is unavailable (M) |
+| Test suite | 10 → **17 passed** / 0 failed (8 new lmpMisc harnesses + 2 bench tools) |
 
 Hardware used: local Ryzen 5 PRO 2400G (Zen1, AVX2, Vega 11 VAAPI);
 `supercomputer.bba` 2× Xeon Gold 6146 (Skylake-SP, AVX-512) for Phase I;
@@ -403,6 +404,84 @@ capture path live).
 - The X6 "double-buffer" roadmap item is partially subsumed: the scratch
   segment exists now, but true capture/encode overlap still needs
   encode-off-thread, which remains deferred.
+
+## Phase M — startup capability report · state: **COMPLETE**
+
+### Why
+
+Before this, neither binary said anything about acceleration at
+startup: `x0vncserver` printed four lines (geometry, codemap, listener)
+and nothing about CPU features, codecs, devices or compression. Every
+failure mode — a missing library, a CPU without the instruction set, a
+GPU without the codec, a driver built without patent-encumbered codecs,
+a device node the server user cannot open — produced the *same* silent
+fallback to the slow path.
+
+### What was built
+
+`common/rfb/CapabilityReport.{h,cxx}` (in the common `rfb` library, so
+both servers and the viewer use it), called once at startup from
+`x0vncserver`, `vncExtensionInit` (Xvnc) and `vncviewer`. Every line
+either states a working capability or gives the **reason** it is
+unavailable:
+
+- **CPU**: brand string (cpuid), each SIMD tier with what it
+  accelerates, and the resolved active tier. Role-aware — the viewer
+  lists decode uses, the server encode uses.
+- **Compression**: zlib version (+ zlib-ng detection), zstd version or
+  "built without libzstd" for TightZstd.
+- **Video**: libavcodec version; per codec, whether the hardware and
+  software encoders exist in *this* libav build (or decode, for the
+  viewer).
+- **Per DRM render node**: permission check first, then driver string,
+  VA-API version and encode entrypoints — each with a reason.
+- **nvJPEG**: built in or not.
+
+Two diagnostics come straight from problems hit during this work:
+
+1. **Permission denial names the group.** libva reports an unreadable
+   render node as "No VA display found", which is indistinguishable
+   from absent hardware — this cost real time on devbox1. The report
+   now prints the node's group and mode and says to add the server user
+   to it.
+2. **Stripped-codec drivers are called out.** A driver exposing
+   royalty-free encode (AV1/VP9) but neither H.264 nor HEVC is the
+   signature of a distribution build with patent-encumbered codecs
+   removed, not a hardware limit; the report says so and names
+   `mesa-va-drivers-freeworld`.
+
+### Bug found and fixed
+
+The pre-existing `vaapiLogCapabilities()` **never printed anything**.
+`core::LogWriter` registers itself with the logging subsystem at
+construction, and `setLogParams()` assigns levels by walking that list
+once at startup — so the probe's *function-local* `static LogWriter`,
+constructed on first use, was never assigned a level and silently
+discarded every line. Hoisted to file scope. (The same probe also ran
+per client connection rather than once at startup; it now runs once.)
+
+### New test: `lmpMisc/capreport_test.cxx`
+
+Captures stderr around `logCapabilities()` and asserts the sections are
+present, that **every** "unavailable" line carries a reason, and that a
+second call is a no-op. The silent-LogWriter failure mode is invisible
+by inspection, so it needs a test that would fail on regression.
+
+### Verification
+
+Live on all three binaries. Server output on the local box correctly
+distinguishes the two GPUs — RX 6400: "encode: none — this GPU exposes
+no encode entrypoint"; Vega 11: "encode: H.264/AVC, HEVC/H.265" — and
+the viewer reports the decode-side tier. `goTestAll.sh`: **17 passed /
+0 failed / 1 skipped**.
+
+The permission and stripped-codec branches are covered by the test's
+reason-completeness check but were not triggered live: the local node
+is mode 0666 and devbox1's user is now in `vglusers`, so neither box
+currently reproduces them. Their message text is derived from the
+actual failures observed earlier in this session.
+
+---
 
 ## Fleet hardware measurements (devbox1.bba) — 2026-07-28
 

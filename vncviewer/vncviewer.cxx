@@ -45,6 +45,7 @@
 #include <core/string.h>
 
 #ifdef HAVE_GNUTLS
+#include <rfb/CapabilityReport.h>
 #include <rfb/CSecurityTLS.h>
 #endif
 
@@ -647,6 +648,10 @@ int main(int argc, char** argv)
   }
   fl_open_display();
 #endif
+
+  // What acceleration this build and machine can use on the decode
+  // path, and why anything is unavailable (see rfb::logCapabilities).
+  rfb::logCapabilities(rfb::capabilityClient);
 
   init_fltk();
   enable_touch();

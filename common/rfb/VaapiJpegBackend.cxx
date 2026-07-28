@@ -28,12 +28,16 @@
 namespace rfb {
   std::unique_ptr<JpegGpuBackend> createVaapiJpegBackend() { return nullptr; }
   void vaapiLogCapabilities() {}
+  void vaapiReportNodes() {}
 }
 
 #else // HAVE_VAAPI
 
+#include <errno.h>
 #include <fcntl.h>
 #include <glob.h>
+#include <grp.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <string.h>
 
@@ -640,6 +644,13 @@ bool VaapiJpegBackend::encodeOne(const JpegBatchItem& it,
 
 namespace rfb {
 
+// File scope on purpose: LogWriter registers itself with the logging
+// subsystem at construction, and setLogParams() assigns levels by
+// walking that list once at startup. A function-local static
+// constructed on first use is therefore never given a level and stays
+// silent — which is why the previous probe produced no output.
+static core::LogWriter vaapiProbeLog("VaapiProbe");
+
 std::unique_ptr<JpegGpuBackend> createVaapiJpegBackend()
 {
   std::unique_ptr<VaapiJpegBackend> backend(new VaapiJpegBackend());
@@ -648,10 +659,11 @@ std::unique_ptr<JpegGpuBackend> createVaapiJpegBackend()
   return backend;
 }
 
-void vaapiLogCapabilities()
+// Detailed per-node report: permissions, driver, and which codecs the
+// driver actually exposes for encode - with a reason whenever something
+// expected is missing. Called once at startup by rfb::logCapabilities().
+void vaapiReportNodes()
 {
-  static core::LogWriter vlog("VaapiProbe");
-
   struct ProfileInfo { VAProfile profile; const char* name; };
   static const ProfileInfo probeProfiles[] = {
     { VAProfileJPEGBaseline, "JPEG"       },
@@ -666,33 +678,63 @@ void vaapiLogCapabilities()
 
   glob_t gl = {};
   glob("/dev/dri/renderD*", 0, nullptr, &gl);
-  glob("/dev/dri/card*",    GLOB_APPEND, nullptr, &gl);
 
   if (gl.gl_pathc == 0) {
-    vlog.info("No DRI render nodes found");
+    vaapiProbeLog.info("VA-API: no DRM render nodes in /dev/dri "
+              "(no GPU present, or its driver is not loaded)");
     globfree(&gl);
     return;
   }
 
   for (size_t i = 0; i < gl.gl_pathc; i++) {
     const char* node = gl.gl_pathv[i];
+    struct stat st;
+
+    if (stat(node, &st) != 0)
+      continue;
+
+    // libva reports a permission failure as "No VA display found",
+    // which is indistinguishable from absent hardware - name it.
+    if (access(node, R_OK | W_OK) != 0) {
+      const struct group* gr = getgrgid(st.st_gid);
+      vaapiProbeLog.info("%s: NOT usable - no read/write permission "
+                "(node is group '%s', mode %04o); add this server's user "
+                "to that group", node, gr ? gr->gr_name : "?",
+                (unsigned)(st.st_mode & 07777));
+      continue;
+    }
+
     int fd = open(node, O_RDWR | O_CLOEXEC);
-    if (fd < 0) continue;
+    if (fd < 0) {
+      vaapiProbeLog.info("%s: NOT usable - open failed: %s", node, strerror(errno));
+      continue;
+    }
 
     VADisplay d = vaGetDisplayDRM(fd);
-    if (!d) { close(fd); continue; }
+    if (!d) {
+      vaapiProbeLog.info("%s: NOT usable - no VA display for this node", node);
+      close(fd);
+      continue;
+    }
 
     int major = 0, minor = 0;
     if (vaInitialize(d, &major, &minor) != VA_STATUS_SUCCESS) {
-      vaTerminate(d); close(fd); continue;
+      vaapiProbeLog.info("%s: NOT usable - vaInitialize failed (no VA-API driver "
+                "for this device; on Mesa systems check that the "
+                "mesa-va-drivers package is installed)", node);
+      vaTerminate(d);
+      close(fd);
+      continue;
     }
 
     int maxEp = vaMaxNumEntrypoints(d);
     std::vector<VAEntrypoint> eps(maxEp);
 
-    // Collect encode-capable profile families, deduplicating by name.
     std::string codecs;
     const char* lastAdded = nullptr;
+    bool haveJpeg = false, haveH264 = false, haveHevc = false;
+    bool haveRoyaltyFree = false;   // VP9 / AV1
+
     for (const auto& pi : probeProfiles) {
       int nEp = 0;
       if (vaQueryConfigEntrypoints(d, pi.profile, eps.data(), &nEp)
@@ -702,6 +744,15 @@ void vaapiLogCapabilities()
         if (eps[j] == VAEntrypointEncSlice   ||
             eps[j] == VAEntrypointEncSliceLP ||
             eps[j] == VAEntrypointEncPicture) {
+          if (pi.profile == VAProfileJPEGBaseline)
+            haveJpeg = true;
+          else if (strncmp(pi.name, "H.264", 5) == 0)
+            haveH264 = true;
+          else if (strncmp(pi.name, "HEVC", 4) == 0)
+            haveHevc = true;
+          else
+            haveRoyaltyFree = true;
+
           if (!lastAdded || strcmp(pi.name, lastAdded) != 0) {
             if (!codecs.empty()) codecs += ", ";
             codecs += pi.name;
@@ -712,18 +763,39 @@ void vaapiLogCapabilities()
       }
     }
 
+    const char* vendor = vaQueryVendorString(d);
+    vaapiProbeLog.info("%s: VA-API %d.%d, driver: %s", node, major, minor,
+              vendor ? vendor : "?");
+
     if (codecs.empty())
-      vlog.info("%s: %s — no video encode support",
-                node, vaQueryVendorString(d));
+      vaapiProbeLog.info("  encode: none - this GPU exposes no encode entrypoint "
+                "(display-only device, or an ASIC with no encode engine)");
     else
-      vlog.info("%s: %s — encode: %s",
-                node, vaQueryVendorString(d), codecs.c_str());
+      vaapiProbeLog.info("  encode: %s", codecs.c_str());
+
+    // Royalty-free codecs present while the patented ones are absent is
+    // the signature of a distribution driver built without the
+    // encumbered codecs, not a hardware limit.
+    if (!haveH264 && !haveHevc && haveRoyaltyFree)
+      vaapiProbeLog.info("  note: H.264/HEVC encode missing while a royalty-free "
+                "codec is present - typical of a Mesa build with "
+                "patent-encumbered codecs removed (on Fedora, install "
+                "mesa-va-drivers-freeworld to enable them)");
+
+    if (!haveJpeg)
+      vaapiProbeLog.info("  JPEG encode: no (GPU JPEG offload unavailable here)");
 
     vaTerminate(d);
     close(fd);
   }
 
   globfree(&gl);
+}
+
+// Kept for existing callers.
+void vaapiLogCapabilities()
+{
+  vaapiReportNodes();
 }
 
 }
