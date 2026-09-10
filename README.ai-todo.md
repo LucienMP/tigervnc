@@ -1,14 +1,19 @@
 # TigerVNC Acceleration — Outstanding Work
 
-Companion to `README.copilot.md`, which records what was built and measured.
-This file records what is left: work not started, work blocked, and work whose
-premise needs re-checking before more effort goes into it.
+Companion to `README.ai-phases-results.md`, which records what was built and
+measured across phases A–N. This file records what is left: work not started,
+work blocked, and work whose premise needs re-checking before more effort goes
+into it.
 
-Branch: `speedups-rebased` — the 23 acceleration commits replayed onto current
-`master` (post rfb client/server library split), plus the `lmpMisc` tooling.
-**Not pushed.**
+Branch: the phase chain (currently `PhaseM`), descended from
+`speedups-rebased` — the 23 acceleration commits replayed onto `master` after
+the rfb client/server library split, plus phases A–N and the `lmpMisc`
+tooling. **Not pushed.**
 
-Last reviewed: 2026-07-28.
+`README.copilot.md` is the older roadmap and has not been updated since
+2026-06-24; where the two disagree, prefer `README.ai-phases-results.md`.
+
+Last reviewed: 2026-07-29 — against `a8907ee8`.
 
 ---
 
@@ -71,7 +76,14 @@ a Vega 11. The hardware change matters — see section 2.
 
 ## 2. Blocked on hardware
 
-### 2.1 GPU JPEG offload (Phase 5b wiring) — blocked on both GPUs
+> **Scope note (2026-07-29).** This section was written against the local box
+> alone (RX 6400 + Vega 11). The fleet now also covers `devbox1.bba`
+> (i5-12400F + RX 7600, RDNA3) and a 2× Xeon Gold 6146 box. That changes 3b —
+> see §3 — but not the JPEG conclusion below. Measured per-machine figures
+> live in `README.ai-phases-results.md` §"Comparative performance across the
+> fleet"; this section keeps only what is still *blocking*.
+
+### 2.1 GPU JPEG offload (Phase 5b wiring) — still blocked, now across three GPUs
 
 `VaapiJpegBackend` is compiled in and its probe runs, but neither GPU in this
 machine exposes a JPEG entrypoint at all, so it can never engage here:
@@ -81,19 +93,28 @@ machine exposes a JPEG entrypoint at all, so it can never engage here:
 | `renderD128` | RX 6400 (Navi 24)     | none — no encode engine in this ASIC |
 | `renderD129` | Vega 11 (Raven Ridge) | H.264 + HEVC `EncSlice`; **no JPEG** |
 
-`VAProfileJPEGBaseline` is absent from both. Mesa's radeonsi does not expose
-JPEG encode, so this is a driver/hardware limit, not a configuration mistake.
-`README.copilot.md` already concluded Phase 5b needs NVIDIA or Intel Gen9+;
-that still holds, and the AMD hardware present does not change it.
+`VAProfileJPEGBaseline` is absent from both, and the RX 7600 adds nothing
+here — `vainfo` on it lists JPEG *decode* only, with `EncSlice` for AV1 alone.
+Mesa's radeonsi exposes no JPEG encode on any of the three, so this is a
+driver/hardware limit, not a configuration mistake. `README.copilot.md`
+already concluded Phase 5b needs NVIDIA or Intel Gen9+; that still holds, and
+none of the AMD hardware in the fleet changes it.
 
 `NvJpegBackend` builds as a stub (`HAVE_NVJPEG` undefined). nVidia is unavailable.
 
 ### 2.2 H.264 encoder — only partly verifiable here
 
-Phase 3 is marked done and validated. On this machine hardware encode is
-possible **only** on `renderD129` (Vega 11). The discrete RX 6400 cannot encode
-at all, so any test that picks the default render node silently gets the wrong
-device. Worth pinning the node explicitly in whatever exercises it.
+Phase 3 is marked done and validated. On the local box hardware encode is
+possible **only** on `renderD129` (Vega 11) — the discrete RX 6400 cannot
+encode at all, so any test that picks the default render node silently gets
+the wrong device. Worth pinning the node explicitly in whatever exercises it.
+
+On the RX 7600 both `h264_vaapi` and `hevc_vaapi` are unavailable, but that is
+**a packaging artefact, not a hardware limit**: Fedora's stock
+`mesa-va-drivers` strips the patent-encumbered encoders, which need
+`mesa-va-drivers-freeworld` (installed locally, hence the working H.264/HEVC
+there). Phase E's probe-and-fallback handles this correctly with no change —
+such a host silently uses software H.264.
 
 ### 2.3 X2 "DRI3 region sync" — not exercised by any test
 
@@ -117,9 +138,20 @@ unchanged in priority:
 | 3b  | Server-side AV1 via VA-API / NVENC   | new `VaapiAv1EncoderContext` | Better ratio than H.264 for a custom client                                 |
 | 4   | GPU-accelerated readback (Xvnc)      | `vncDRI3.c`                  | Pairs with 3b for zero-copy                                                 |
 
-Note on 3b: the roadmap assumed an RX 7600. On the hardware actually present,
-AV1 encode is unavailable — Navi 24 has no encoder and Vega 11 predates AV1.
-This is now blocked on hardware too, not merely unstarted.
+**Correction (2026-07-29): 3b is no longer hardware-blocked.** This note
+previously said AV1 encode was unavailable because the roadmap assumed an
+RX 7600 while only Navi 24 and Vega 11 were present. The fleet now includes
+`devbox1.bba` (i5-12400F + RX 7600, Navi 33/RDNA3), which exposes
+`VAProfileAV1Profile0 : VAEntrypointEncSlice` and encodes 1080p at
+**8.35 ms/frame** — measured, 60/60 payloads, no empty frames.
+
+The blocker moved from hardware to payload format: Mesa's `av1_vaapi` emits
+no Temporal Delimiter OBUs, so the raw stream fails `av1_frame_merge` with
+"Missing Temporal Delimiter", while the same stream with a TD OBU
+(`0x12 0x00`) per temporal unit decodes 60/60. An AV1 rect must therefore
+carry a TD OBU, or the client must insert one — the RFB video rect format
+has no extradata channel. This is a Phase K requirement; see
+`README.ai-phases-results.md` §GPU.
 
 ---
 
@@ -141,9 +173,11 @@ Still uncovered:
 
 ## 5. Housekeeping
 
-- **`speedups-rebased` is unpushed.** 32 commits ahead of `master`: the 23
-  acceleration commits plus the `lmpMisc` tooling work. Decide whether it
-  replaces `speedups` on the remote or lands separately.
+- **The whole phase chain is unpushed.** `PhaseM` is 51 commits ahead of
+  `master`: the 23 acceleration commits, the `lmpMisc` tooling, and phases
+  A–N. Ten per-phase branches exist locally (`PhaseA`..`PhaseI`, `PhaseM`) —
+  decide whether they collapse into one branch before pushing or land as a
+  chain.
 - **`speedups` (the pre-rebase branch) is still on GitHub** at `b7b4c7fa`, on
   the old base `f9ccf87c`. It is a separate lineage, not an ancestor — the two
   branches share no post-`f9ccf87c` history, so replacing it needs a force
@@ -151,7 +185,11 @@ Still uncovered:
 - **Private LAN address in history.** `192.168.2.196` is baked into the pushed
   `speedups` branch. Scrubbing it means rewriting `helper tasks` and
   force-pushing; the adapted scripts no longer contain it.
-- **`README.copilot.md` needs the §1.3 corrections.**
+- **`README.copilot.md` needs the §1.3 corrections.** It has not been touched
+  since 2026-06-24 and is now the least reliable of the three documents.
+- **Findings still to fold in from `README.ai-phases-results.md`:** the X3/X4
+  dead-guard and `HAVE_ZLIBNG` discoveries, and the TightZstd stream-striping
+  refinement from Phase H. They are recorded there but have no entry here.
 
 ---
 
@@ -167,6 +205,14 @@ before any of this work started). The 3 below are genuine gaps, checked
 against current line numbers on `speedups-rebased`. **Re-check line numbers
 before patching — they will drift.**
 
+> **Status update (2026-07-29).** Opt #1 and Opt #5 were both implemented in
+> Phase C (`531f75d5`), landing exactly where this section proposed:
+> `common/rfb/opt/SolidRegion.{h,cxx}`, `common/rfb/opt/RLEHeuristic.h`, and
+> the two harnesses `lmpMisc/solidregion_test.cxx` and
+> `lmpMisc/rleheuristic_test.cxx`. The subsections below are kept as the
+> design record; see `README.ai-phases-results.md` §Phase C for what was
+> actually built and measured. Opt #4 remains correctly declined.
+
 New code for these goes in a new directory, **`common/rfb/opt/`**, kept
 separate from `EncodeManager.cxx` so each piece is unit-testable in isolation
 before wiring into the real call sites (same reasoning as
@@ -179,7 +225,11 @@ matching harnesses under `lmpMisc/`, following the `analyse_test.cxx` /
 (randomized correctness trials + measured before/after timing in the commit
 message).
 
-### 6.1 Opt #1 — unified single-pass solid-region detection
+### 6.1 Opt #1 — unified single-pass solid-region detection — ✅ DONE (Phase C)
+
+Implemented in `531f75d5` as `common/rfb/opt/SolidRegion.{h,cxx}`;
+`extendSolidAreaByBlock()` / `extendSolidAreaByPixel()` are gone from
+`EncodeManager` along with their declarations. Design record follows.
 
 **File:** `common/rfb/opt/SolidRegion.h` / `.cxx`
 
@@ -261,7 +311,14 @@ every update cycle." Checked against the real code — this doesn't match:
 this on faith, profile `computeNumRects()` under `perf` during a normal
 session — it should not register as measurable.
 
-### 6.3 Opt #5 — real RLE cost heuristic (worse than the plan describes — currently dead code)
+### 6.3 Opt #5 — real RLE cost heuristic — ✅ DONE (Phase C)
+
+Implemented in `531f75d5` as `common/rfb/opt/RLEHeuristic.h`. The
+always-true condition described below is upstream code, present in
+`master` and at the base `f9ccf87c`; `bec6c441` duplicated it into the
+worker-thread path, which is why both sites had to change together.
+Worth reporting upstream independently of this branch. Design record
+follows.
 
 **File:** `common/rfb/opt/RLEHeuristic.h` (header-only, no `.cxx` needed)
 
@@ -355,15 +412,15 @@ VP8/9 with lossless refresh. Nothing in the TigerVNC lineage does region routing
 
 ### 7.2 Why this is cheaper than it looks — the machinery already exists
 
-| Enabler | Where | State |
-| --- | --- | --- |
-| Multi-region H.264 decode | `H264Decoder.cxx:25` (`MAX_H264_INSTANCES 64`), `:124-133` | The stock decoder already keeps up to 64 **per-rect** decode contexts keyed by rect geometry. Multi-region video is protocol-legal and stock-viewer-decodable today; the server just never sends more than one full-screen rect. |
-| Per-context reset flags | `H264Decoder.cxx:40-43`, encoder mirror `H264Encoder.cxx:43-44` | `resetContext=0x1` exists on the wire but the encoder never uses it (`H264Encoder.cxx:240` — `(void)resetContext;`). This is the tool for retiring a region's context cleanly. |
-| Per-block change signal | `ComparingUpdateTracker.cxx:158-236` | `compare()` already walks every damaged 64-px block every frame, for both Xvnc and x0vncserver (`VNCServerST::writeUpdate` `:892-931`). A churn counter is a few lines in a loop that already runs — the signal is nearly free. (~510 counter bytes per 1080p screen at one byte per 64×64 block.) |
-| Content-class signal | `writeSubRect` (`EncodeManager.cxx:1095-1179`) | `analyseRect`'s outcome (palette vs photographic) is computed per subrect anyway — it can be recorded per block at zero extra scan cost. |
-| Exit cleanup | `lossyRegion`/`pendingRefreshRegion` (`EncodeManager.cxx:855-861`), idle refresh (`:431-443`, `RecentChangeTimeout=50` at `:88`) | The lossless-refresh machinery that upgrades lossy areas when things go quiet already exists; a video region that cools down gets its sharp repaint through existing code. |
-| Activity-model precedent | `PollingManager` X4 work (dead behind XDamage, `XDesktop.cxx:230-232`) | The per-tile activity-weighting *idea* was already validated on this branch; the concept transfers, the code does not. |
-| CopyRect exclusion | `ComparingUpdateTracker.cxx:77-79` | Copies are replayed into `oldFb`, not compared — so Xvnc scrolling via CopyRect naturally does not count as churn. |
+| Enabler                   | Where                                                                                                                            | State                                                                                                                                                                                                                                                                                              |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Multi-region H.264 decode | `H264Decoder.cxx:25` (`MAX_H264_INSTANCES 64`), `:124-133`                                                                       | The stock decoder already keeps up to 64 **per-rect** decode contexts keyed by rect geometry. Multi-region video is protocol-legal and stock-viewer-decodable today; the server just never sends more than one full-screen rect.                                                                   |
+| Per-context reset flags   | `H264Decoder.cxx:40-43`, encoder mirror `H264Encoder.cxx:43-44`                                                                  | `resetContext=0x1` exists on the wire but the encoder never uses it (`H264Encoder.cxx:240` — `(void)resetContext;`). This is the tool for retiring a region's context cleanly.                                                                                                                     |
+| Per-block change signal   | `ComparingUpdateTracker.cxx:158-236`                                                                                             | `compare()` already walks every damaged 64-px block every frame, for both Xvnc and x0vncserver (`VNCServerST::writeUpdate` `:892-931`). A churn counter is a few lines in a loop that already runs — the signal is nearly free. (~510 counter bytes per 1080p screen at one byte per 64×64 block.) |
+| Content-class signal      | `writeSubRect` (`EncodeManager.cxx:1095-1179`)                                                                                   | `analyseRect`'s outcome (palette vs photographic) is computed per subrect anyway — it can be recorded per block at zero extra scan cost.                                                                                                                                                           |
+| Exit cleanup              | `lossyRegion`/`pendingRefreshRegion` (`EncodeManager.cxx:855-861`), idle refresh (`:431-443`, `RecentChangeTimeout=50` at `:88`) | The lossless-refresh machinery that upgrades lossy areas when things go quiet already exists; a video region that cools down gets its sharp repaint through existing code.                                                                                                                         |
+| Activity-model precedent  | `PollingManager` X4 work (dead behind XDamage, `XDesktop.cxx:230-232`)                                                           | The per-tile activity-weighting *idea* was already validated on this branch; the concept transfers, the code does not.                                                                                                                                                                             |
+| CopyRect exclusion        | `ComparingUpdateTracker.cxx:77-79`                                                                                               | Copies are replayed into `oldFb`, not compared — so Xvnc scrolling via CopyRect naturally does not count as churn.                                                                                                                                                                                 |
 
 ### 7.3 Stage M1 — adaptive per-rect quality (no protocol change, stock-compatible)
 
